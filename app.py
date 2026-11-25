@@ -12,6 +12,7 @@ import subprocess
 import shutil
 import pandas as pd
 from datetime import datetime
+from cost_master import render_cost_master_page
 
 st.set_page_config(page_title="HOSPIT Orbit / Navigation", layout="wide")
 
@@ -363,7 +364,11 @@ st.divider()
 if role == "internal_admin":
     with st.sidebar:
         st.header("管理者専用メニュー")
-        
+
+        if st.button("原価一覧（単価・根拠・項目追加）", use_container_width=True):
+            st.session_state["current_page"] = "cost_master"
+            st.rerun()
+
         with st.expander("アカウント発行・権限設定", expanded=False):
             with st.form("admin_user_reg_form"):
                 new_name = st.text_input("氏名")
@@ -398,37 +403,18 @@ if role == "internal_admin":
                 r_tag = normalize_role(udata.get("role", ""))
                 st.text(f"・{udata['user_name']} [{r_tag}]\n  ID: {uid}")
 
-        with st.expander("原価・算定条件マスタ", expanded=False):
-            with st.form("config_edit_form"):
-                c_team = st.number_input("標準作業員数 (名/組)", min_value=1, value=int(config["install_team_size"]))
-                c_units = st.number_input("1日あたり設置能力 (台/日)", min_value=1, value=int(config["install_units_per_day"]))
-                c_wage = st.number_input("作業員日当単価 (円/人日)", min_value=0, step=1000, value=int(config["worker_daily_wage"]))
-                c_hw = st.number_input("機器本体単価 (円/台)", min_value=0, step=1000, value=int(config.get("hardware_unit_cost", 45000)))
-                c_kit = st.number_input("キッティング作業単価 (円/台)", min_value=0, step=500, value=int(config["kitting_unit_cost"]))
-                c_ship_unit = st.number_input("1台あたり配送運賃 (円/台)", min_value=0, step=100, value=int(config["shipping_unit_cost"]))
-                c_ship_base = st.number_input("基本チャーター運賃 (円/式)", min_value=0, step=5000, value=int(config["shipping_base_charge"]))
-                c_lic = st.number_input("ライセンス単価 (円/台)", min_value=0, step=1000, value=int(config["license_unit_cost"]))
-                c_srv_onprem = st.number_input("オンプレサーバー費 (円)", min_value=0, step=10000, value=int(config["server_onprem_cost"]))
-                c_srv_cloud = st.number_input("クラウド環境構築費 (円)", min_value=0, step=10000, value=int(config["server_cloud_cost"]))
-                if st.form_submit_button("マスタ条件を保存"):
-                    config.update({
-                        "install_team_size": c_team, "install_units_per_day": c_units, "worker_daily_wage": c_wage,
-                        "hardware_unit_cost": c_hw, "kitting_unit_cost": c_kit, "shipping_unit_cost": c_ship_unit,
-                        "shipping_base_charge": c_ship_base, "license_unit_cost": c_lic,
-                        "server_onprem_cost": c_srv_onprem, "server_cloud_cost": c_srv_cloud
-                    })
-                    save_config(config)
-                    st.success("マスタ条件を更新しました。")
-                    st.rerun()
 
 # ------------------------------------------
 # 5. 画面ルーティング
 # ------------------------------------------
 if role in ["internal_admin", "internal_user"]:
-    if st.session_state["current_page"] == "menu":
+    if st.session_state["current_page"] == "cost_master" and role == "internal_admin":
+        render_cost_master_page()
+
+    elif st.session_state["current_page"] == "menu":
         st.subheader("エジックス社内ポータル")
         st.write("実行したい業務を選択してください。")
-        
+
         m_col1, m_col2 = st.columns(2)
         with m_col1:
             with st.container(border=True):
@@ -449,6 +435,13 @@ if role in ["internal_admin", "internal_user"]:
                     st.rerun()
 
     elif st.session_state["current_page"] == "project_mgmt":
+        if role in ["internal_admin", "internal_user"]:
+            # ★追加：原価一覧ページが選ばれているとき
+            if st.session_state["current_page"] == "cost_master" and role == "internal_admin":
+                render_cost_master_page()
+
+            elif st.session_state["current_page"] == "menu":
+                st.subheader("エジックス社内ポータル")
         if st.button("← 社内メニューへ戻る"):
             st.session_state["current_page"] = "menu"
             st.rerun()

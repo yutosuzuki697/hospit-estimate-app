@@ -8,6 +8,7 @@ import openpyxl
 from openpyxl.utils import column_index_from_string, get_column_letter
 import pandas as pd
 import streamlit as st
+from github_sync import sync_file_to_github
 
 TEMPLATE_PATH = "template.xlsx"
 SHEET_NAME = "原価一覧表"
@@ -271,15 +272,17 @@ def _save_single_table_and_log(
     )
     with open(LOG_PATH, "w", encoding="utf-8") as f:
         json.dump(logs, f, ensure_ascii=False, indent=2)
-
+    sync_file_to_github(TEMPLATE_PATH, f"Update template.xlsx by {user_name}")
+    sync_file_to_github(LOG_PATH, f"Update cost_change_logs.json by {user_name}")
 
 def render_cost_master_page():
     """管理者画面から遷移する「原価一覧」閲覧・編集・ログ画面"""
-    st.title("原価一覧マスタの編集・項目追加")
 
     if st.button("← 管理者メニューに戻る"):
         st.session_state["current_page"] = "menu"
         st.rerun()
+
+    st.title("原価一覧マスタの編集・項目追加")
 
     try:
         all_tables = load_all_tables()

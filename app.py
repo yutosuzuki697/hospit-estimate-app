@@ -13,6 +13,7 @@ import shutil
 import pandas as pd
 from datetime import datetime
 from cost_master import render_cost_master_page
+from github_sync import sync_file_to_github
 
 st.set_page_config(page_title="HOSPIT Orbit / Navigation", layout="wide")
 
@@ -175,6 +176,7 @@ def load_config():
 def save_config(cfg):
     with open(CONFIG_FILE, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
+    sync_file_to_github(CONFIG_FILE, "Update master_config.json")
 
 config = load_config()
 
@@ -192,6 +194,7 @@ def add_history_record(record):
     records.insert(0, record)
     with open(HISTORY_LOG_FILE, "w", encoding="utf-8") as f:
         json.dump(records, f, ensure_ascii=False, indent=2)
+    sync_file_to_github(HISTORY_LOG_FILE, f"Add history: {record.get('project_code', '')}")
 
 # ------------------------------------------
 # 1. ユーザー管理
@@ -260,6 +263,7 @@ def load_users() -> dict:
 def save_users(users: dict):
     with open(USER_DB_FILE, "w", encoding="utf-8") as f:
         json.dump(users, f, ensure_ascii=False, indent=2)
+    sync_file_to_github(USER_DB_FILE, "Update users.json")
 
 users = load_users()
 
@@ -562,6 +566,11 @@ if role in ["internal_admin", "internal_user"]:
                             }
                             add_history_record(new_record)
 
+                            status.write("クラウド履歴（GitHub）へ同期中...")
+                            sync_file_to_github(output_xlsx_path, f"Add estimate Excel: {project_code}")
+                            if pdf_ok and os.path.exists(output_pdf_path):
+                                sync_file_to_github(output_pdf_path, f"Add estimate PDF: {project_code}")
+
                             status.update(label="処理が完了しました！", state="complete", expanded=False)
 
                         with open(output_xlsx_path, "rb") as f_xl:
@@ -606,59 +615,119 @@ if role in ["internal_admin", "internal_user"]:
             if not records:
                 st.info("まだ試算履歴がありません。「試算・見積作成」タブで試算を実行するとここに一覧表示されます。")
             else:
-                df_data = []
-                for idx, r in enumerate(records):
-                    df_data.append({
-                        "作成日時": r.get("timestamp", ""),
-                        "案件番号": r.get("project_code", ""),
-                        "法人名": r.get("corp_name", ""),
-                        "施設名": r.get("facility_name", ""),
-                        "病床数": r.get("bed_count", ""),
-                        "スキーム": r.get("scheme_type", ""),
-                        "期間": r.get("contract_years", ""),
-                        "作成者": r.get("author", "")
-                    })
-                
-                df = pd.DataFrame(df_data)
-                st.dataframe(df, use_container_width=True, hide_index=True)
+                # 検索条件の入力UI（3列配置）
+                s_col1, s_col2, s_col3 = st.columns(3)
+                with s_col1:
+                    search_word = st.text_input(
+                        "フリーワード検索（法人名・施設名・案件番号など）",
+                        value="",
+                        key="hist_search_word",
+                    ).strip()
+                with s_col2:
+                    authors = sorted(
+                        list({str(r.get("author", "")).strip() for r in records if str(r.get("author", "")).strip()})
+                    )
+                    selected_author = st.selectbox(
+                        "制作者で検索",
+                        options=["すべて"] + authors,
+                        key="hist_search_author",
+                    )
+                with s_col3:
+                    # timestamp（例: "2026-12-02 10:30:00"）の先頭7文字（"2026-12"）で年月リストを生成
+                    months = sorted(
+                        list({str(r.get("timestamp", ""))[:7] for r in records if len(str(r.get("timestamp", ""))) >= 7}),
+                        reverse=True,
+                    )
+                    selected_month = st.selectbox(
+                        "作った時期（年月）で検索",
+                        options=["すべて"] + months,
+                        key="hist_search_month",
+                    )
 
-                st.divider()
-                st.markdown("#### 過去ファイルの個別確認・再ダウンロード")
-                
-                options = [f"[{r.get('timestamp')}] {r.get('project_code')} - {r.get('facility_name')}" for r in records]
-                selected_opt = st.selectbox("ダウンロードしたい履歴を選択してください", options)
-                selected_idx = options.index(selected_opt)
-                target_rec = records[selected_idx]
+                # 絞り込み処理
+                filtered_records = []
+                for r in records:
+                    if search_word:
+                        # 検索対象にしたい項目を結合して部分一致判定（大文字・小文字を区別しない）
+                        searchable_text = " ".join([
+                            str(r.get("project_code", "")),
+                            str(r.get("corp_name", "")),
+                            str(r.get("facility_name", "")),
+                            str(r.get("scheme_type", "")),
+                            str(r.get("author", "")),
+                            str(r.get("timestamp", "")),
+                        ]).lower()
+                        if search_word.lower() not in searchable_text:
+                            continue
 
-                h_col1, h_col2 = st.columns(2)
-                xlsx_path = os.path.join(HISTORY_DIR, target_rec.get("xlsx_file", ""))
-                pdf_path = os.path.join(HISTORY_DIR, target_rec.get("pdf_file", "")) if target_rec.get("pdf_file") else None
+                    if selected_author != "すべて":
+                        if str(r.get("author", "")).strip() != selected_author:
+                            continue
 
-                with h_col1:
-                    if os.path.exists(xlsx_path):
-                        with open(xlsx_path, "rb") as f:
-                            st.download_button(
-                                label=f"Excel 再ダウンロード ({target_rec.get('project_code')})",
-                                data=f.read(),
-                                file_name=f"{target_rec.get('project_code')}_{target_rec.get('facility_name')}.xlsx",
-                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                key=f"hist_xl_{selected_idx}"
-                            )
-                    else:
-                        st.caption("Excelファイルが見つかりません。")
+                    if selected_month != "すべて":
+                        if not str(r.get("timestamp", "")).startswith(selected_month):
+                            continue
 
-                with h_col2:
-                    if pdf_path and os.path.exists(pdf_path):
-                        with open(pdf_path, "rb") as f:
-                            st.download_button(
-                                label=f"PDF 再ダウンロード ({target_rec.get('project_code')})",
-                                data=f.read(),
-                                file_name=f"{target_rec.get('project_code')}_{target_rec.get('facility_name')}.pdf",
-                                mime="application/pdf",
-                                key=f"hist_pdf_{selected_idx}"
-                            )
-                    else:
-                        st.caption("PDFファイルはありません。")
+                    filtered_records.append(r)
+
+                st.caption(f"検索結果: {len(filtered_records)} 件 / 全 {len(records)} 件")
+
+                if not filtered_records:
+                    st.info("検索条件に一致する履歴が見つかりませんでした。")
+                else:
+                    df_data = []
+                    for r in filtered_records:
+                        df_data.append({
+                            "作成日時": r.get("timestamp", ""),
+                            "案件番号": r.get("project_code", ""),
+                            "法人名": r.get("corp_name", ""),
+                            "施設名": r.get("facility_name", ""),
+                            "病床数": r.get("bed_count", ""),
+                            "スキーム": r.get("scheme_type", ""),
+                            "期間": r.get("contract_years", ""),
+                            "作成者": r.get("author", "")
+                        })
+                    
+                    df = pd.DataFrame(df_data)
+                    st.dataframe(df, use_container_width=True, hide_index=True)
+
+                    st.divider()
+                    st.markdown("#### 過去ファイルの個別確認・再ダウンロード")
+                    
+                    options = [f"[{r.get('timestamp')}] {r.get('project_code')} - {r.get('facility_name')}" for r in filtered_records]
+                    selected_opt = st.selectbox("ダウンロードしたい履歴を選択してください", options, key="hist_download_select")
+                    selected_idx = options.index(selected_opt)
+                    target_rec = filtered_records[selected_idx]
+
+                    h_col1, h_col2 = st.columns(2)
+                    xlsx_path = os.path.join(HISTORY_DIR, target_rec.get("xlsx_file", ""))
+                    pdf_path = os.path.join(HISTORY_DIR, target_rec.get("pdf_file", "")) if target_rec.get("pdf_file") else None
+
+                    with h_col1:
+                        if os.path.exists(xlsx_path):
+                            with open(xlsx_path, "rb") as f:
+                                st.download_button(
+                                    label=f"Excel 再ダウンロード ({target_rec.get('project_code')})",
+                                    data=f.read(),
+                                    file_name=f"{target_rec.get('project_code')}_{target_rec.get('facility_name')}.xlsx",
+                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    key=f"hist_xl_{target_rec.get('project_code')}_{selected_idx}"
+                                )
+                        else:
+                            st.caption("Excelファイルが見つかりません。")
+
+                    with h_col2:
+                        if pdf_path and os.path.exists(pdf_path):
+                            with open(pdf_path, "rb") as f:
+                                st.download_button(
+                                    label=f"PDF 再ダウンロード ({target_rec.get('project_code')})",
+                                    data=f.read(),
+                                    file_name=f"{target_rec.get('project_code')}_{target_rec.get('facility_name')}.pdf",
+                                    mime="application/pdf",
+                                    key=f"hist_pdf_{target_rec.get('project_code')}_{selected_idx}"
+                                )
+                        else:
+                            st.caption("PDFファイルはありません。")
 
 # B. 販売代理店ポータル
 elif role == "agency":

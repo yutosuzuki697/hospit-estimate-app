@@ -2,7 +2,6 @@ import html
 import json
 import os
 import shutil
-from copy import copy
 from datetime import date, datetime
 import openpyxl
 from openpyxl.utils import column_index_from_string, get_column_letter
@@ -78,9 +77,12 @@ def _parse_input_value(raw_str: str):
 
 
 def _slice_table_from_grid(
-    grid: list[list], start_cell: str, end_cell: str, drop_all_empty: bool = True
+    grid: list[list], start_cell: str, end_cell: str
 ) -> pd.DataFrame:
-    """一括取得済みの2次元配列から指定範囲を切り出してDataFrameを返す"""
+    """
+    一括取得済みの2次元配列から指定範囲を切り出し、
+    元のExcel行番号（_excel_row）を保持したままDataFrameを返す
+    """
     min_col, min_row, max_col, max_row = _parse_range(start_cell, end_cell)
 
     r_start = min_row - GRID_MIN_ROW
@@ -104,13 +106,18 @@ def _slice_table_from_grid(
         headers.append(name)
 
     data_rows = []
-    for row in raw_rows[1:]:
+    excel_rows = []
+    for offset_r, row in enumerate(raw_rows[1:], start=1):
         row_list = [_format_cell_display(v) for v in row]
-        if drop_all_empty and all(v == "" for v in row_list):
+        # 全列が空の行は表示上スキップするが、実際のExcel行番号は維持する
+        if all(v == "" for v in row_list):
             continue
         data_rows.append(row_list)
+        excel_rows.append(min_row + offset_r)
 
-    return pd.DataFrame(data_rows, columns=headers)
+    df = pd.DataFrame(data_rows, columns=headers)
+    df["_excel_row"] = excel_rows
+    return df
 
 
 @st.cache_data(show_spinner=False)
@@ -148,16 +155,15 @@ def load_all_tables() -> dict[str, pd.DataFrame]:
     file_mtime = os.path.getmtime(TEMPLATE_PATH)
     grid = _cached_read_grid(file_mtime)
     return {
-        spec["id"]: _slice_table_from_grid(grid, spec["start"], spec["end"], drop_all_empty=True)
+        spec["id"]: _slice_table_from_grid(grid, spec["start"], spec["end"])
         for spec in TABLE_SPECS
     }
 
 
 def load_cost_df() -> pd.DataFrame:
     """メイン原価一覧（E2:J293）をDataFrameとして読み込む（試算書作成画面との連動用）"""
-    file_mtime = os.path.getmtime(TEMPLATE_PATH)
-    grid = _cached_read_grid(file_mtime)
-    return _slice_table_from_grid(grid, "E2", "J293", drop_all_empty=True)
+    df = load_all_tables()["main"]
+    return df.drop(columns=["_excel_row"], errors="ignore")
 
 
 def _render_html_table(df: pd.DataFrame):
@@ -166,13 +172,15 @@ def _render_html_table(df: pd.DataFrame):
         st.info("表示するデータがありません。")
         return
 
-    header_html = "<th>No.</th>" + "".join(
-        f"<th>{html.escape(str(col))}</th>" for col in df.columns
+    display_cols = [c for c in df.columns if c != "_excel_row"]
+    header_html = "<th>Excel行</th>" + "".join(
+        f"<th>{html.escape(str(col))}</th>" for col in display_cols
     )
     body_rows = []
-    for idx, row in df.iterrows():
-        cells = f"<td>{idx + 1}</td>" + "".join(
-            f"<td>{html.escape(str(val))}</td>" for val in row
+    for _, row in df.iterrows():
+        ex_row = row["_excel_row"]
+        cells = f"<td>{ex_row}行目</td>" + "".join(
+            f"<td>{html.escape(str(row[col]))}</td>" for col in display_cols
         )
         body_rows.append(f"<tr>{cells}</tr>")
 
@@ -188,20 +196,22 @@ def _render_html_table(df: pd.DataFrame):
     st.markdown(table_html, unsafe_allow_html=True)
 
 
-def _save_single_table_and_log(
+def _update_excel_row_pinpoint(
     spec: dict,
-    updated_df: pd.DataFrame,
+    excel_row: int,
+    new_row_values: dict[str, str],
+    data_cols: list[str],
     user_name: str,
     changes: list[dict],
 ):
-    """指定された1テーブルをtemplate.xlsxの該当範囲へ書き戻し、ログとGitHub同期を実行する"""
+    """
+    指定された1行（excel_row）のセルだけをピンポイントで書き換える。
+    他の行や数式・書式・空白行レイアウトは一切触らない。
+    """
     min_col, min_row, max_col, max_row = _parse_range(spec["start"], spec["end"])
-    data_start_row = min_row + 1
-    max_capacity = max_row - data_start_row + 1
-
-    if len(updated_df) > max_capacity:
+    if not (min_row + 1 <= excel_row <= max_row):
         raise ValueError(
-            f"{spec['label']} の最大行数（{max_capacity}行）を超えています（現在 {len(updated_df)}行）。"
+            f"書き込み先の行番号（{excel_row}行目）が {spec['label']} の範囲外です。"
         )
 
     os.makedirs(BACKUP_DIR, exist_ok=True)
@@ -209,39 +219,19 @@ def _save_single_table_and_log(
     shutil.copy2(TEMPLATE_PATH, os.path.join(BACKUP_DIR, f"template_{ts}.xlsx"))
 
     wb = openpyxl.load_workbook(TEMPLATE_PATH, data_only=False)
-    # 試算書・見積書シートの数式が開いた瞬間に最新単価で再計算されるよう強制設定
     wb.calculation.calcMode = "auto"
     wb.calculation.fullCalcOnLoad = True
-
     ws = wb[SHEET_NAME]
 
-    for i, row_data in updated_df.reset_index(drop=True).iterrows():
-        target_row = data_start_row + i
-        for col_offset in range(max_col - min_col + 1):
-            target_col = min_col + col_offset
-            cell = ws.cell(row=target_row, column=target_col)
-
-            if isinstance(cell.value, str) and cell.value.startswith("="):
-                continue
-
-            if col_offset < len(updated_df.columns):
-                cell.value = _parse_input_value(str(row_data.iloc[col_offset]))
-
-            if target_row > data_start_row:
-                prev_cell = ws.cell(row=target_row - 1, column=target_col)
-                if not cell.has_style and prev_cell.has_style:
-                    cell.font = copy(prev_cell.font)
-                    cell.border = copy(prev_cell.border)
-                    cell.fill = copy(prev_cell.fill)
-                    cell.number_format = prev_cell.number_format
-                    cell.alignment = copy(prev_cell.alignment)
-
-    clear_start_row = data_start_row + len(updated_df)
-    for r in range(clear_start_row, max_row + 1):
-        for c in range(min_col, max_col + 1):
-            cell = ws.cell(row=r, column=c)
-            if not (isinstance(cell.value, str) and cell.value.startswith("=")):
-                cell.value = None
+    for col_offset, col_name in enumerate(data_cols):
+        target_col = min_col + col_offset
+        if target_col > max_col:
+            break
+        cell = ws.cell(row=excel_row, column=target_col)
+        # 既存セルが数式（=SUM(...) 等）の場合は保護して上書きしない
+        if isinstance(cell.value, str) and cell.value.startswith("="):
+            continue
+        cell.value = _parse_input_value(new_row_values.get(col_name, ""))
 
     tmp_path = f"{TEMPLATE_PATH}.tmp"
     wb.save(tmp_path)
@@ -265,30 +255,64 @@ def _save_single_table_and_log(
     with open(LOG_PATH, "w", encoding="utf-8") as f:
         json.dump(logs, f, ensure_ascii=False, indent=2)
 
-    sync_file_to_github(TEMPLATE_PATH, f"Update template.xlsx by {user_name}")
+    sync_file_to_github(TEMPLATE_PATH, f"Update template.xlsx (row {excel_row}) by {user_name}")
     sync_file_to_github(LOG_PATH, f"Update cost_change_logs.json by {user_name}")
 
 
+def _find_first_empty_excel_row(spec: dict) -> int | None:
+    """指定範囲内で全列が空になっている最初のExcel行番号を返す"""
+    min_col, min_row, max_col, max_row = _parse_range(spec["start"], spec["end"])
+    wb = openpyxl.load_workbook(TEMPLATE_PATH, data_only=False, read_only=True)
+    ws = wb[SHEET_NAME]
+
+    empty_row = None
+    for r_idx, row in enumerate(
+        ws.iter_rows(
+            min_row=min_row + 1,
+            max_row=max_row,
+            min_col=min_col,
+            max_col=max_col,
+            values_only=True,
+        ),
+        start=min_row + 1,
+    ):
+        if all(v is None or str(v).strip() == "" for v in row):
+            empty_row = r_idx
+            break
+
+    wb.close()
+    return empty_row
+
+
 def _revert_log_entry(entry: dict, all_tables: dict[str, pd.DataFrame], current_user: str) -> tuple[bool, str]:
-    """変更履歴の1エントリ（1回の保存操作）を元の状態へ戻す"""
+    """変更履歴の1エントリをピンポイント行番号で元の状態へ戻す"""
     changes = entry.get("changes", [])
     if not changes:
         return False, "戻せる変更データがありません。"
 
-    # 対象テーブルを特定
     table_label = changes[0].get("table", "")
-    target_spec = None
-    for s in TABLE_SPECS:
-        if s["label"] == table_label:
-            target_spec = s
-            break
-    if target_spec is None:
-        target_spec = TABLE_SPECS[0]
-
+    target_spec = next((s for s in TABLE_SPECS if s["label"] == table_label), TABLE_SPECS[0])
     df = all_tables[target_spec["id"]].copy()
-    key_col = df.columns[0]
-    revert_changes = []
+    data_cols = [c for c in df.columns if c != "_excel_row"]
 
+    # 対象行の特定（excel_row が記録されていればそれを使用）
+    excel_row = changes[0].get("excel_row")
+    if excel_row is None:
+        item = str(changes[0].get("item", "")).strip()
+        key_col = data_cols[0]
+        matched = df[df[key_col].astype(str).str.strip() == item]
+        if matched.empty:
+            return False, f"対象項目 '{item}' の行番号が特定できないため復元できません。"
+        excel_row = int(matched.iloc[0]["_excel_row"])
+
+    row_match = df[df["_excel_row"] == excel_row]
+    current_row_dict = (
+        {col: str(row_match.iloc[0][col]).strip() for col in data_cols}
+        if not row_match.empty
+        else {col: "" for col in data_cols}
+    )
+
+    revert_changes = []
     for c in changes:
         action = c.get("action")
         item = str(c.get("item", "")).strip()
@@ -296,89 +320,55 @@ def _revert_log_entry(entry: dict, all_tables: dict[str, pd.DataFrame], current_
         if action == "変更":
             col = c.get("column")
             before_val = "" if c.get("before") == "(空欄)" else str(c.get("before", ""))
-            after_val = "" if c.get("after") == "(空欄)" else str(c.get("after", ""))
-
-            if col not in df.columns:
-                return False, f"列 '{col}' が見つからないため復元できません。"
-
-            # キー列と現在の値（after）が一致する行を探す
-            matched = df.index[
-                (df[key_col].astype(str).str.strip() == item)
-                & (df[col].astype(str).str.strip() == after_val)
-            ].tolist()
-            # 見つからない場合はキー列一致、またはNo.指定でフォールバック
-            if not matched:
-                matched = df.index[df[key_col].astype(str).str.strip() == item].tolist()
-            if not matched and item.startswith("No."):
-                try:
-                    row_num = int(item.replace("No.", "")) - 1
-                    if 0 <= row_num < len(df):
-                        matched = [row_num]
-                except ValueError:
-                    pass
-
-            if not matched:
-                return False, f"対象項目 '{item}' が現在の表に見つかりませんでした。"
-
-            idx = matched[0]
-            current_val = str(df.at[idx, col]).strip()
-            df.at[idx, col] = before_val
+            if col not in current_row_dict:
+                return False, f"列 '{col}' が見つかりません。"
+            now_val = current_row_dict[col]
+            current_row_dict[col] = before_val
             revert_changes.append({
                 "table": target_spec["label"],
+                "excel_row": excel_row,
                 "action": "変更",
                 "item": item,
                 "column": col,
-                "before": current_val if current_val != "" else "(空欄)",
+                "before": now_val if now_val != "" else "(空欄)",
                 "after": before_val if before_val != "" else "(空欄)",
             })
-
         elif action == "追加":
-            # 追加された行を削除して元に戻す
-            matched = df.index[df[key_col].astype(str).str.strip() == item].tolist()
-            if not matched and item.startswith("新規行（No."):
-                try:
-                    row_num = int(item.replace("新規行（No.", "").replace("）", "")) - 1
-                    if 0 <= row_num < len(df):
-                        matched = [row_num]
-                except ValueError:
-                    pass
-
-            if not matched:
-                return False, f"削除対象の追加行 '{item}' が見つかりませんでした。"
-
-            idx = matched[-1]
-            deleted_dict = {col: str(df.at[idx, col]).strip() for col in df.columns if str(df.at[idx, col]).strip() != ""}
-            df = df.drop(index=idx).reset_index(drop=True)
+            # 追加された行を空欄に戻す
+            current_row_dict = {col: "" for col in data_cols}
             revert_changes.append({
                 "table": target_spec["label"],
+                "excel_row": excel_row,
                 "action": "削除",
-                "item": f"【復元削除】{item}",
-                "deleted_row": deleted_dict,
+                "item": f"【復元クリア】{item}",
             })
-
         elif action == "削除":
             deleted_row = c.get("deleted_row")
             if not deleted_row:
-                return False, "この削除履歴には復元用データが含まれていないため、手動で再追加してください。"
-            new_row = {col: str(deleted_row.get(col, "")) for col in df.columns}
-            df = pd.concat([df, pd.DataFrame([new_row])], ignore_index=True)
+                return False, "この削除履歴には復元用データがありません。"
+            for col in data_cols:
+                current_row_dict[col] = str(deleted_row.get(col, ""))
             revert_changes.append({
                 "table": target_spec["label"],
+                "excel_row": excel_row,
                 "action": "追加",
-                "item": f"【復元追加】{item}",
+                "item": f"【復元】{item}",
                 "detail": deleted_row,
             })
 
-    if not revert_changes:
-        return False, "復元できる変更がありませんでした。"
-
-    _save_single_table_and_log(target_spec, df, f"{current_user}（元に戻す）", revert_changes)
-    return True, f"「{entry['timestamp']}」の変更を元に戻しました（{len(revert_changes)}件）。"
+    _update_excel_row_pinpoint(
+        target_spec,
+        int(excel_row),
+        current_row_dict,
+        data_cols,
+        f"{current_user}（元に戻す）",
+        revert_changes,
+    )
+    return True, f"「{entry['timestamp']}」の変更（{excel_row}行目）を元に戻しました。"
 
 
 def render_cost_master_page():
     """管理者画面から遷移する「原価一覧」閲覧・編集・ログ画面"""
-    # 戻るボタンはタイトルの上に配置
     if st.button("← 管理者メニューに戻る"):
         st.session_state["current_page"] = "menu"
         st.rerun()
@@ -408,6 +398,7 @@ def render_cost_master_page():
 
     current_spec = spec_map[selected_id]
     df = all_tables[selected_id].copy()
+    data_cols = [c for c in df.columns if c != "_excel_row"]
 
     st.subheader(current_spec["label"])
 
@@ -418,7 +409,7 @@ def render_cost_master_page():
     ).strip()
 
     if keyword and not df.empty:
-        mask = df.apply(
+        mask = df[data_cols].apply(
             lambda r: any(keyword.lower() in str(v).lower() for v in r),
             axis=1,
         )
@@ -432,7 +423,7 @@ def render_cost_master_page():
     logged_user = st.session_state.get("logged_in_user") or {}
     current_user = logged_user.get("user_name", "管理者")
 
-    tab_edit, tab_add = st.tabs(["既存項目の編集・削除", "新規項目の追加"])
+    tab_edit, tab_add = st.tabs(["既存項目の編集・クリア", "新規項目の追加"])
 
     with tab_edit:
         if filtered_df.empty:
@@ -442,9 +433,10 @@ def render_cost_master_page():
 
             def _row_label(idx: int) -> str:
                 row = df.loc[idx]
-                parts = [str(v) for v in row.iloc[:3] if str(v).strip() != ""]
+                ex_r = row["_excel_row"]
+                parts = [str(row[c]) for c in data_cols[:3] if str(row[c]).strip() != ""]
                 summary = " / ".join(parts) if parts else "(空欄行)"
-                return f"No.{idx + 1} : {summary}"
+                return f"[{ex_r}行目] {summary}"
 
             target_idx = st.selectbox(
                 "編集する行を選択してください",
@@ -454,11 +446,12 @@ def render_cost_master_page():
             )
 
             target_row = df.loc[target_idx]
+            target_excel_row = int(target_row["_excel_row"])
 
-            with st.form(key=f"edit_form_{selected_id}_{target_idx}"):
-                st.write(f"**No.{target_idx + 1} の内容を編集**")
+            with st.form(key=f"edit_form_{selected_id}_{target_excel_row}"):
+                st.write(f"**Excel {target_excel_row}行目 の内容を編集**")
                 new_values = {}
-                for col in df.columns:
+                for col in data_cols:
                     new_values[col] = st.text_input(
                         label=str(col),
                         value=str(target_row[col]),
@@ -471,16 +464,17 @@ def render_cost_master_page():
             if submitted_edit:
                 changes = []
                 item_label = (
-                    str(new_values[df.columns[0]]).strip()
-                    or str(target_row[df.columns[0]]).strip()
-                    or f"No.{target_idx + 1}"
+                    str(new_values[data_cols[0]]).strip()
+                    or str(target_row[data_cols[0]]).strip()
+                    or f"{target_excel_row}行目"
                 )
-                for col in df.columns:
+                for col in data_cols:
                     old_str = str(target_row[col]).strip()
                     new_str = str(new_values[col]).strip()
                     if old_str != new_str:
                         changes.append({
                             "table": current_spec["label"],
+                            "excel_row": target_excel_row,
                             "action": "変更",
                             "item": item_label,
                             "column": str(col),
@@ -491,59 +485,67 @@ def render_cost_master_page():
                 if not changes:
                     st.info("変更された項目はありません。")
                 else:
-                    updated_df = df.copy()
-                    for col in df.columns:
-                        updated_df.at[target_idx, col] = new_values[col].strip()
-
                     try:
-                        _save_single_table_and_log(
-                            current_spec, updated_df, current_user, changes
+                        _update_excel_row_pinpoint(
+                            current_spec,
+                            target_excel_row,
+                            new_values,
+                            data_cols,
+                            current_user,
+                            changes,
                         )
                     except PermissionError:
                         st.error("保存に失敗しました。template.xlsx をExcel等で開いている場合は閉じてから再度お試しください。")
                     else:
                         st.cache_data.clear()
-                        st.success(f"更新しました（変更箇所: {len(changes)}件）")
+                        st.success(f"Excel {target_excel_row}行目を更新しました（変更箇所: {len(changes)}件）")
                         st.rerun()
 
             if current_spec["dynamic"]:
-                with st.expander("この行を削除する", expanded=False):
+                with st.expander("この行の内容をクリア（削除）する", expanded=False):
+                    st.caption("※他の行番号がズレないよう、下の行を詰めずにこの行のセルだけを空欄にします。")
                     confirm_del = st.checkbox(
-                        f"No.{target_idx + 1} を削除することを確認しました",
-                        key=f"confirm_del_{selected_id}_{target_idx}",
+                        f"Excel {target_excel_row}行目 をクリアすることを確認しました",
+                        key=f"confirm_del_{selected_id}_{target_excel_row}",
                     )
                     if st.button(
-                        "削除を実行してテンプレートに反映",
-                        key=f"btn_del_{selected_id}_{target_idx}",
+                        "この行をクリアしてテンプレートに反映",
+                        key=f"btn_del_{selected_id}_{target_excel_row}",
                     ):
                         if not confirm_del:
                             st.warning("確認チェックボックスにチェックを入れてください。")
                         else:
                             item_label = (
-                                str(target_row[df.columns[0]]).strip()
-                                or f"No.{target_idx + 1}"
+                                str(target_row[data_cols[0]]).strip()
+                                or f"{target_excel_row}行目"
                             )
                             deleted_dict = {
                                 col: str(target_row[col]).strip()
-                                for col in df.columns
+                                for col in data_cols
                                 if str(target_row[col]).strip() != ""
                             }
-                            updated_df = df.drop(index=target_idx).reset_index(drop=True)
+                            empty_values = {col: "" for col in data_cols}
                             changes = [{
                                 "table": current_spec["label"],
+                                "excel_row": target_excel_row,
                                 "action": "削除",
                                 "item": item_label,
                                 "deleted_row": deleted_dict,
                             }]
                             try:
-                                _save_single_table_and_log(
-                                    current_spec, updated_df, current_user, changes
+                                _update_excel_row_pinpoint(
+                                    current_spec,
+                                    target_excel_row,
+                                    empty_values,
+                                    data_cols,
+                                    current_user,
+                                    changes,
                                 )
                             except PermissionError:
                                 st.error("保存に失敗しました。template.xlsx を閉じてから再度お試しください。")
                             else:
                                 st.cache_data.clear()
-                                st.success("該当行を削除しました。")
+                                st.success(f"Excel {target_excel_row}行目をクリアしました。")
                                 st.rerun()
 
     with tab_add:
@@ -551,9 +553,9 @@ def render_cost_master_page():
             st.info("このテーブルは固定行数（項目追加不可）に設定されています。")
         else:
             with st.form(key=f"add_form_{selected_id}"):
-                st.write(f"**{current_spec['label']} に新規項目を追加**")
+                st.write(f"**{current_spec['label']} の空き行に新規項目を追加**")
                 add_values = {}
-                for col in df.columns:
+                for col in data_cols:
                     add_values[col] = st.text_input(label=str(col), value="")
 
                 submitted_add = st.form_submit_button(
@@ -561,36 +563,42 @@ def render_cost_master_page():
                 )
 
             if submitted_add:
-                cleaned_row = {col: add_values[col].strip() for col in df.columns}
+                cleaned_row = {col: add_values[col].strip() for col in data_cols}
                 if all(v == "" for v in cleaned_row.values()):
                     st.warning("少なくとも1つの項目を入力してください。")
                 else:
-                    new_row_df = pd.DataFrame([cleaned_row])
-                    updated_df = pd.concat([df, new_row_df], ignore_index=True)
-                    item_label = (
-                        cleaned_row[df.columns[0]]
-                        if cleaned_row[df.columns[0]] != ""
-                        else f"新規行（No.{len(updated_df)}）"
-                    )
-                    detail_dict = {k: v for k, v in cleaned_row.items() if v != ""}
-                    changes = [{
-                        "table": current_spec["label"],
-                        "action": "追加",
-                        "item": item_label,
-                        "detail": detail_dict,
-                    }]
-                    try:
-                        _save_single_table_and_log(
-                            current_spec, updated_df, current_user, changes
-                        )
-                    except PermissionError:
-                        st.error("保存に失敗しました。template.xlsx を閉じてから再度お試しください。")
-                    except ValueError as ve:
-                        st.error(str(ve))
+                    empty_row = _find_first_empty_excel_row(current_spec)
+                    if empty_row is None:
+                        st.error(f"{current_spec['label']} の範囲内に空き行がありません。")
                     else:
-                        st.cache_data.clear()
-                        st.success("新規項目を追加しました。")
-                        st.rerun()
+                        item_label = (
+                            cleaned_row[data_cols[0]]
+                            if cleaned_row[data_cols[0]] != ""
+                            else f"{empty_row}行目"
+                        )
+                        detail_dict = {k: v for k, v in cleaned_row.items() if v != ""}
+                        changes = [{
+                            "table": current_spec["label"],
+                            "excel_row": empty_row,
+                            "action": "追加",
+                            "item": item_label,
+                            "detail": detail_dict,
+                        }]
+                        try:
+                            _update_excel_row_pinpoint(
+                                current_spec,
+                                empty_row,
+                                cleaned_row,
+                                data_cols,
+                                current_user,
+                                changes,
+                            )
+                        except PermissionError:
+                            st.error("保存に失敗しました。template.xlsx を閉じてから再度お試しください。")
+                        else:
+                            st.cache_data.clear()
+                            st.success(f"Excel {empty_row}行目に新規項目を追加しました。")
+                            st.rerun()
 
     # 変更履歴ログの表示（元に戻すボタン付き）
     st.divider()
@@ -604,14 +612,15 @@ def render_cost_master_page():
             ):
                 for c in entry["changes"]:
                     tbl = c.get("table", "原価一覧")
+                    ex_r = f" ({c['excel_row']}行目)" if c.get("excel_row") else ""
                     if c["action"] == "変更":
                         st.write(
-                            f"- **[{tbl}] 【変更】{c['item']}** の `{c['column']}`: `{c['before']}` -> `{c['after']}`"
+                            f"- **[{tbl}{ex_r}] 【変更】{c['item']}** の `{c['column']}`: `{c['before']}` -> `{c['after']}`"
                         )
                     elif c["action"] == "追加":
-                        st.write(f"- **[{tbl}] 【追加】{c['item']}**: {c['detail']}")
+                        st.write(f"- **[{tbl}{ex_r}] 【追加】{c['item']}**: {c['detail']}")
                     elif c["action"] == "削除":
-                        st.write(f"- **[{tbl}] 【削除】{c['item']}**")
+                        st.write(f"- **[{tbl}{ex_r}] 【削除】{c['item']}**")
 
                 if st.button(
                     "この変更を元に戻す",

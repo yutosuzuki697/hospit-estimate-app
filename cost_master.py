@@ -8,7 +8,12 @@ import openpyxl
 from openpyxl.utils import column_index_from_string, get_column_letter
 import pandas as pd
 import streamlit as st
-from github_sync import sync_file_to_github
+
+try:
+    from github_sync import sync_file_to_github
+except ImportError:
+    def sync_file_to_github(local_path: str, commit_message: str | None = None) -> bool:
+        return False
 
 TEMPLATE_PATH = "template.xlsx"
 SHEET_NAME = "原価一覧表"
@@ -61,9 +66,8 @@ def _parse_input_value(raw_str: str):
     if raw_str is None:
         return None
     s = raw_str.strip()
-    if s == "":
+    if s == "" or s == "(空欄)":
         return None
-    # カンマ区切り数値を許容して数値判定
     num_candidate = s.replace(",", "")
     try:
         if "." in num_candidate:
@@ -172,29 +176,15 @@ def _render_html_table(df: pd.DataFrame):
         )
         body_rows.append(f"<tr>{cells}</tr>")
 
-    table_html = f"""
-    <div style="max-height: 360px; overflow-y: auto; border: 1px solid #ddd; border-radius: 6px; margin-bottom: 16px;">
-        <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
-            <thead style="position: sticky; top: 0; background-color: #f4f6f8; z-index: 1;">
-                <tr>{header_html}</tr>
-            </thead>
-            <tbody>
-                {''.join(body_rows)}
-            </tbody>
-        </table>
-    </div>
-    <style>
-        table th, table td {{
-            border: 1px solid #e0e0e0;
-            padding: 6px 10px;
-            text-align: left;
-            white-space: nowrap;
-        }}
-        table tr:nth-child(even) {{
-            background-color: #fafafa;
-        }}
-    </style>
-    """
+    table_html = (
+        '<div style="max-height: 360px; overflow-y: auto; border: 1px solid #ddd; border-radius: 6px; margin-bottom: 16px;">'
+        '<table style="width: 100%; border-collapse: collapse; font-size: 13px;">'
+        '<thead style="position: sticky; top: 0; background-color: #f4f6f8; z-index: 1;">'
+        f"<tr>{header_html}</tr>"
+        "</thead>"
+        f"<tbody>{''.join(body_rows)}</tbody>"
+        "</table></div>"
+    )
     st.markdown(table_html, unsafe_allow_html=True)
 
 
@@ -204,7 +194,7 @@ def _save_single_table_and_log(
     user_name: str,
     changes: list[dict],
 ):
-    """指定された1テーブルをtemplate.xlsxの該当範囲へ書き戻し、ログを保存する"""
+    """指定された1テーブルをtemplate.xlsxの該当範囲へ書き戻し、ログとGitHub同期を実行する"""
     min_col, min_row, max_col, max_row = _parse_range(spec["start"], spec["end"])
     data_start_row = min_row + 1
     max_capacity = max_row - data_start_row + 1
@@ -219,6 +209,10 @@ def _save_single_table_and_log(
     shutil.copy2(TEMPLATE_PATH, os.path.join(BACKUP_DIR, f"template_{ts}.xlsx"))
 
     wb = openpyxl.load_workbook(TEMPLATE_PATH, data_only=False)
+    # 試算書・見積書シートの数式が開いた瞬間に最新単価で再計算されるよう強制設定
+    wb.calculation.calcMode = "auto"
+    wb.calculation.fullCalcOnLoad = True
+
     ws = wb[SHEET_NAME]
 
     for i, row_data in updated_df.reset_index(drop=True).iterrows():
@@ -227,7 +221,6 @@ def _save_single_table_and_log(
             target_col = min_col + col_offset
             cell = ws.cell(row=target_row, column=target_col)
 
-            # 既存セルが数式の場合は上書きしない
             if isinstance(cell.value, str) and cell.value.startswith("="):
                 continue
 
@@ -243,7 +236,6 @@ def _save_single_table_and_log(
                     cell.number_format = prev_cell.number_format
                     cell.alignment = copy(prev_cell.alignment)
 
-    # 書き込んだ行より下〜範囲終了行までの古い値をクリア
     clear_start_row = data_start_row + len(updated_df)
     for r in range(clear_start_row, max_row + 1):
         for c in range(min_col, max_col + 1):
@@ -272,12 +264,121 @@ def _save_single_table_and_log(
     )
     with open(LOG_PATH, "w", encoding="utf-8") as f:
         json.dump(logs, f, ensure_ascii=False, indent=2)
+
     sync_file_to_github(TEMPLATE_PATH, f"Update template.xlsx by {user_name}")
     sync_file_to_github(LOG_PATH, f"Update cost_change_logs.json by {user_name}")
 
+
+def _revert_log_entry(entry: dict, all_tables: dict[str, pd.DataFrame], current_user: str) -> tuple[bool, str]:
+    """変更履歴の1エントリ（1回の保存操作）を元の状態へ戻す"""
+    changes = entry.get("changes", [])
+    if not changes:
+        return False, "戻せる変更データがありません。"
+
+    # 対象テーブルを特定
+    table_label = changes[0].get("table", "")
+    target_spec = None
+    for s in TABLE_SPECS:
+        if s["label"] == table_label:
+            target_spec = s
+            break
+    if target_spec is None:
+        target_spec = TABLE_SPECS[0]
+
+    df = all_tables[target_spec["id"]].copy()
+    key_col = df.columns[0]
+    revert_changes = []
+
+    for c in changes:
+        action = c.get("action")
+        item = str(c.get("item", "")).strip()
+
+        if action == "変更":
+            col = c.get("column")
+            before_val = "" if c.get("before") == "(空欄)" else str(c.get("before", ""))
+            after_val = "" if c.get("after") == "(空欄)" else str(c.get("after", ""))
+
+            if col not in df.columns:
+                return False, f"列 '{col}' が見つからないため復元できません。"
+
+            # キー列と現在の値（after）が一致する行を探す
+            matched = df.index[
+                (df[key_col].astype(str).str.strip() == item)
+                & (df[col].astype(str).str.strip() == after_val)
+            ].tolist()
+            # 見つからない場合はキー列一致、またはNo.指定でフォールバック
+            if not matched:
+                matched = df.index[df[key_col].astype(str).str.strip() == item].tolist()
+            if not matched and item.startswith("No."):
+                try:
+                    row_num = int(item.replace("No.", "")) - 1
+                    if 0 <= row_num < len(df):
+                        matched = [row_num]
+                except ValueError:
+                    pass
+
+            if not matched:
+                return False, f"対象項目 '{item}' が現在の表に見つかりませんでした。"
+
+            idx = matched[0]
+            current_val = str(df.at[idx, col]).strip()
+            df.at[idx, col] = before_val
+            revert_changes.append({
+                "table": target_spec["label"],
+                "action": "変更",
+                "item": item,
+                "column": col,
+                "before": current_val if current_val != "" else "(空欄)",
+                "after": before_val if before_val != "" else "(空欄)",
+            })
+
+        elif action == "追加":
+            # 追加された行を削除して元に戻す
+            matched = df.index[df[key_col].astype(str).str.strip() == item].tolist()
+            if not matched and item.startswith("新規行（No."):
+                try:
+                    row_num = int(item.replace("新規行（No.", "").replace("）", "")) - 1
+                    if 0 <= row_num < len(df):
+                        matched = [row_num]
+                except ValueError:
+                    pass
+
+            if not matched:
+                return False, f"削除対象の追加行 '{item}' が見つかりませんでした。"
+
+            idx = matched[-1]
+            deleted_dict = {col: str(df.at[idx, col]).strip() for col in df.columns if str(df.at[idx, col]).strip() != ""}
+            df = df.drop(index=idx).reset_index(drop=True)
+            revert_changes.append({
+                "table": target_spec["label"],
+                "action": "削除",
+                "item": f"【復元削除】{item}",
+                "deleted_row": deleted_dict,
+            })
+
+        elif action == "削除":
+            deleted_row = c.get("deleted_row")
+            if not deleted_row:
+                return False, "この削除履歴には復元用データが含まれていないため、手動で再追加してください。"
+            new_row = {col: str(deleted_row.get(col, "")) for col in df.columns}
+            df = pd.concat([df, pd.DataFrame([new_row])], ignore_index=True)
+            revert_changes.append({
+                "table": target_spec["label"],
+                "action": "追加",
+                "item": f"【復元追加】{item}",
+                "detail": deleted_row,
+            })
+
+    if not revert_changes:
+        return False, "復元できる変更がありませんでした。"
+
+    _save_single_table_and_log(target_spec, df, f"{current_user}（元に戻す）", revert_changes)
+    return True, f"「{entry['timestamp']}」の変更を元に戻しました（{len(revert_changes)}件）。"
+
+
 def render_cost_master_page():
     """管理者画面から遷移する「原価一覧」閲覧・編集・ログ画面"""
-
+    # 戻るボタンはタイトルの上に配置
     if st.button("← 管理者メニューに戻る"):
         st.session_state["current_page"] = "menu"
         st.rerun()
@@ -310,7 +411,6 @@ def render_cost_master_page():
 
     st.subheader(current_spec["label"])
 
-    # キーワード絞り込み
     keyword = st.text_input(
         "キーワードで絞り込み（項目名や根拠など）",
         value="",
@@ -332,7 +432,6 @@ def render_cost_master_page():
     logged_user = st.session_state.get("logged_in_user") or {}
     current_user = logged_user.get("user_name", "管理者")
 
-    # 編集フォームと新規追加フォーム
     tab_edit, tab_add = st.tabs(["既存項目の編集・削除", "新規項目の追加"])
 
     with tab_edit:
@@ -424,11 +523,17 @@ def render_cost_master_page():
                                 str(target_row[df.columns[0]]).strip()
                                 or f"No.{target_idx + 1}"
                             )
+                            deleted_dict = {
+                                col: str(target_row[col]).strip()
+                                for col in df.columns
+                                if str(target_row[col]).strip() != ""
+                            }
                             updated_df = df.drop(index=target_idx).reset_index(drop=True)
                             changes = [{
                                 "table": current_spec["label"],
                                 "action": "削除",
                                 "item": item_label,
+                                "deleted_row": deleted_dict,
                             }]
                             try:
                                 _save_single_table_and_log(
@@ -487,13 +592,13 @@ def render_cost_master_page():
                         st.success("新規項目を追加しました。")
                         st.rerun()
 
-    # 変更履歴ログの表示
+    # 変更履歴ログの表示（元に戻すボタン付き）
     st.divider()
     st.subheader("変更履歴ログ")
     if os.path.exists(LOG_PATH):
         with open(LOG_PATH, "r", encoding="utf-8") as f:
             logs = json.load(f)
-        for entry in logs[:20]:
+        for log_idx, entry in enumerate(logs[:20]):
             with st.expander(
                 f"{entry['timestamp']} ｜ 更新者: {entry['user']}（{len(entry['changes'])}件）"
             ):
@@ -507,5 +612,21 @@ def render_cost_master_page():
                         st.write(f"- **[{tbl}] 【追加】{c['item']}**: {c['detail']}")
                     elif c["action"] == "削除":
                         st.write(f"- **[{tbl}] 【削除】{c['item']}**")
+
+                if st.button(
+                    "この変更を元に戻す",
+                    key=f"revert_log_{log_idx}_{entry['timestamp']}",
+                ):
+                    try:
+                        ok, msg = _revert_log_entry(entry, all_tables, current_user)
+                    except PermissionError:
+                        st.error("復元に失敗しました。template.xlsx を閉じてから再度お試しください。")
+                    else:
+                        if ok:
+                            st.cache_data.clear()
+                            st.success(msg)
+                            st.rerun()
+                        else:
+                            st.warning(msg)
     else:
         st.caption("まだ変更履歴はありません。")

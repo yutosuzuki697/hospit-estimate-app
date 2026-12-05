@@ -473,7 +473,7 @@ if role in ["internal_admin", "internal_user"]:
 
             with col_agency:
                 st.subheader("2. 販売代理店情報")
-                agency_name = st.selectbox("販売代理店名", ["会社A", "会社B", "会社C"])
+                agency_name = st.selectbox("販売代理店名", ["東邦薬品株式会社", "フランスベッド株式会社", "株式会社イノメディックス","株式会社エジックス"])
 
             st.divider()
             st.subheader("3. 法人・施設情報")
@@ -500,6 +500,41 @@ if role in ["internal_admin", "internal_user"]:
             with col_cond2:
                 server_type = st.selectbox("サーバータイプ", ["オンプレ", "クラウド"])
                 contract_years = st.selectbox("契約期間", ["6年", "7年"])
+
+            # --- 値引き設定の入力UI ---
+            st.markdown("#### 値引き設定")
+            has_discount = st.checkbox("値引きを適用する", value=False, key="has_discount")
+
+            discount_type = "なし"
+            discount_value = 0
+
+            if has_discount:
+                d_col1, d_col2 = st.columns(2)
+                with d_col1:
+                    discount_type = st.radio(
+                        "値引き方法",
+                        options=["割合（%）", "金額（円）"],
+                        horizontal=True,
+                        key="discount_type",
+                    )
+                with d_col2:
+                    if discount_type == "割合（%）":
+                        discount_value = st.number_input(
+                            "値引き率（%）",
+                            min_value=0.0,
+                            max_value=100.0,
+                            value=10.0,
+                            step=1.0,
+                            key="discount_rate",
+                        )
+                    else:
+                        discount_value = st.number_input(
+                            "値引き金額（円・税抜）",
+                            min_value=0,
+                            value=50000,
+                            step=10000,
+                            key="discount_amount",
+                        )
 
             # ------------------------------------------
             # 試算実行 & ファイル出力
@@ -536,6 +571,17 @@ if role in ["internal_admin", "internal_user"]:
                             ws_input["V8"] = bed_count
                             ws_input["H10"] = server_type
                             ws_input["AL4"] = contract_years
+                            ws_input["F13"] = agency_name
+                            
+                            ws_quote = wb["見積書シート案"]
+                            if has_discount:
+                                ws_quote["Q74"] = 1
+                                ws_quote["R74"] = "率" if discount_type == "割合（%）" else "額"
+                                ws_quote["S74"] = discount_value
+                            else:
+                                ws_quote["Q74"] = 0
+                                ws_quote["R74"] = ""
+                                ws_quote["S74"] = 0
 
                             safe_name = facility_name if facility_name else "試算書"
                             timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -548,7 +594,7 @@ if role in ["internal_admin", "internal_user"]:
                             wb.close()
 
                             status.write("3/3 LibreOffice(Linux互換モード)でPDF変換を実行中...")
-                            target_sheets = ["要件確定シート", "試算案", "見積書シート案", "按分表シート"]
+                            target_sheets = ["要件確定シート", "試算案（機械類あり）", "見積書シート案", "按分表シート"]
                             pdf_ok = export_multiple_sheets_to_pdf_linux(output_xlsx_path, target_sheets, output_pdf_path)
 
                             new_record = {

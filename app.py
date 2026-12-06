@@ -87,21 +87,21 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
             else:
                 ws.sheet_state = "visible"
                 # シート別の印刷範囲＆向き設定
-                if name == "要件確定シート":
+                if name == "要件確定シート（機器類あり）" or "要件確定シート（機器類なし）":
                     configure_openpyxl_page_setup(ws, print_area=None, orientation="portrait")
-                elif name == "試算案":
+                elif name == "試算案（機器類あり）" or "試算案（機器類なし）":
                     configure_openpyxl_page_setup(
                         ws,
                         print_area=["$A$1:$O$69", "$AC$1:$AQ$101", "$A$80:$O$105"],
                         orientation="portrait"
                     )
-                elif name == "見積書シート案":
+                elif name == "見積書シート案（機器類あり）" or "見積書シート案（機器類なし）":
                     configure_openpyxl_page_setup(
                         ws,
                         print_area=["$A$1:$P$85", "$A$86:$P$164"],
                         orientation="portrait"
                     )
-                elif name == "按分表シート":
+                elif name == "按分表シート（機器類あり）" or "按分表シート（機器類なし）":
                     configure_openpyxl_page_setup(
                         ws,
                         print_area=["$A$1:$AG$38", "$AJ$1:$BP$38"],

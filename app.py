@@ -691,13 +691,13 @@ if role in ["internal_admin", "internal_user"]:
                                 if "見積書シート_代理店" in wb.sheetnames:
                                     wb["見積書シート_代理店"]["C5"] = agency_name
                                 # 出力対象のシートリスト
-                                target_sheets = ["要件確定シート（機器類なし）", "試算案（機器類なし）", "見積書シート_代理店（機器類なし）", "按分表シート（機器類なし）"]
+                                target_sheets = ["要件確定シート（機器類なし）", "試算案（機器類なし）", "見積書シート案（機器類なし）", "按分表シート（機器類なし）", ppt_sheet_name]
                                 unused_sheet = "見積書シート_病院直販"
                             else:
                                 if "見積書シート_病院直販" in wb.sheetnames:
                                     wb["見積書シート_病院直販"]["C5"] = f"{corp_name} {facility_name} 御中".strip()
                                 # 出力対象のシートリスト
-                                target_sheets = ["要件確定シート（機器類あり", "試算案（機器類あり）", "見積書シート_病院直販（機器類あり）", "按分表シート（機器類あり）"]
+                                target_sheets = ["要件確定シート（機器類あり）", "試算案（機器類あり）", "見積書シート案（機器類あり）", "按分表シート（機器類あり）", ppt_sheet_name]
                                 unused_sheet = "見積書シート_代理店"
 
                             # 2. 出力用Excelファイルに不要な方のシートを残さない場合は削除

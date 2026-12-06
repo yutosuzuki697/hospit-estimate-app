@@ -213,10 +213,18 @@ def hide_empty_rows_in_tables(
     wb_edit.save(xlsx_path)
     wb_edit.close()
 
-def hide_empty_rows_in_ppt_sheet(xlsx_path: str, sheet_name: str, row_ranges: list[tuple[int, int]], item_col: int = 2):
+def hide_empty_rows_in_ppt_sheet(
+    xlsx_path: str,
+    sheet_name: str,
+    row_ranges: list[tuple[int, int]],
+    item_col: int = 2,
+    amount_col: int | None = None,
+):
     """
-    LibreOfficeで数式再計算したあと、指定した行範囲の中で
-    「項目列（item_col: B列なら2）」が空欄の行をすべて非表示（hidden=True）にする
+    LibreOfficeで数式再計算したあと、指定行範囲の中で
+    1. 項目列(item_col)が空欄（None / "" / 空白 / "-"）
+    2. または金額列(amount_col)が 0 または空欄
+    の行をすべて hidden=True（非表示）にして上に詰める
     """
     tmp_dir = tempfile.mkdtemp()
     cmd = [
@@ -243,8 +251,22 @@ def hide_empty_rows_in_ppt_sheet(xlsx_path: str, sheet_name: str, row_ranges: li
 
     for start_r, end_r in row_ranges:
         for r in range(start_r, end_r + 1):
-            val = ws_val.cell(row=r, column=item_col).value
-            if val is None or str(val).strip() == "":
+            item_val = ws_val.cell(row=r, column=item_col).value
+            item_str = "" if item_val is None else str(item_val).strip()
+
+            # 項目が空欄（またはハイフン・0）なら非表示対象
+            is_item_empty = item_str in ("", "-", "－", "0")
+
+            # 金額列が指定されている場合、金額が 0 または空欄でも非表示対象にする
+            is_amount_empty = False
+            if amount_col is not None:
+                amt_val = ws_val.cell(row=r, column=amount_col).value
+                if amt_val is None or str(amt_val).strip() in ("", "0", "0.0", "-"):
+                    is_amount_empty = True
+                elif isinstance(amt_val, (int, float)) and amt_val == 0:
+                    is_amount_empty = True
+
+            if is_item_empty or is_amount_empty:
                 rows_to_hide.add(r)
 
     wb_val.close()

@@ -700,7 +700,7 @@ if role in ["internal_admin", "internal_user"]:
                 else:
                     try:
                         with st.status("試算処理を実行中...", expanded=True) as status:
-                            status.write("1/3 テンプレート読み込み & データ入力中...")
+                            status.write("1/3 テンプレート読み込み & データ入力中[最新]...")
                             with open(TEMPLATE_FILE, "rb") as f_tpl:
                                 template_bytes = io.BytesIO(f_tpl.read())
 

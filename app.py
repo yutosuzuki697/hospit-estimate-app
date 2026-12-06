@@ -14,6 +14,7 @@ import pandas as pd
 from datetime import datetime
 from cost_master import render_cost_master_page
 from github_sync import sync_file_to_github
+from pptx_export import create_ppt_table_from_excel
 
 st.set_page_config(page_title="HOSPIT Orbit / Navigation", layout="wide")
 
@@ -507,14 +508,6 @@ if role in ["internal_admin", "internal_user"]:
 
                 is_dealer_scheme = (scheme_type == "販売代理店経由（機器類あり）")
 
-                dealer_name = ""
-                if is_dealer_scheme:
-                    dealer_name = st.text_input(
-                        "販売代理店名（代理店向け見積書の宛先）",
-                        value="",
-                        placeholder="例：〇〇メディカル株式会社 御中",
-                        key="dealer_name",
-                    ).strip()
                 bed_count = st.number_input("病床数", min_value=1, value=100, step=1)
             with col_cond2:
                 server_type = st.selectbox("サーバータイプ", ["オンプレ", "クラウド"])
@@ -628,15 +621,15 @@ if role in ["internal_admin", "internal_user"]:
                             # 1. 両方のシート（または該当シート）に宛先等を書き込み
                             if is_dealer_scheme:
                                 if "見積書シート_代理店" in wb.sheetnames:
-                                    wb["見積書シート_代理店"]["C5"] = dealer_name
+                                    wb["見積書シート_代理店"]["C5"] = agency_name
                                 # 出力対象のシートリスト
-                                target_sheets = ["要件確定シート（機器類あり）", "試算案（機器類あり）", "見積書シート_代理店（機器類あり）", "按分表シート（機器類あり）"]
+                                target_sheets = ["要件確定シート（機器類なし）", "試算案（機器類なし）", "見積書シート_代理店（機器類なし）", "按分表シート（機器類なし）"]
                                 unused_sheet = "見積書シート_病院直販"
                             else:
                                 if "見積書シート_病院直販" in wb.sheetnames:
                                     wb["見積書シート_病院直販"]["C5"] = f"{corp_name} {facility_name} 御中".strip()
                                 # 出力対象のシートリスト
-                                target_sheets = ["要件確定シート（機器類なし）", "試算案（機器類なし）", "見積書シート_病院直販（機器類なし）", "按分表シート（機器類なし）"]
+                                target_sheets = ["要件確定シート（機器類あり）", "試算案（機器類あり）", "見積書シート_病院直販（機器類あり）", "按分表シート（機器類あり）"]
                                 unused_sheet = "見積書シート_代理店"
 
                             # 2. 出力用Excelファイルに不要な方のシートを残さない場合は削除
@@ -679,7 +672,7 @@ if role in ["internal_admin", "internal_user"]:
                             with open(output_pdf_path, "rb") as f_pdf:
                                 pdf_bytes = f_pdf.read()
 
-                        dl_col1, dl_col2 = st.columns(2)
+                        dl_col1, dl_col2, dl_col3 = st.columns(3)
                         with dl_col1:
                             st.download_button(
                                 label="Excelをダウンロード",
@@ -697,6 +690,23 @@ if role in ["internal_admin", "internal_user"]:
                                 )
                             else:
                                 st.warning("PDF生成に失敗しました。LibreOfficeがインストールされているか確認してください。")
+                        with dl_col3:
+                            # ※Excelシートの「PowerPoint用表」の範囲（例：10行目〜35行目、B列(2)〜G列(7)）を指定
+                            pptx_bytes = create_ppt_table_from_excel(
+                                xlsx_path=output_xlsx_path,
+                                sheet_name="powerpoint用",  
+                                start_row=1,
+                                end_row=100,
+                                min_col=1,
+                                max_col=8,
+                                slide_title=f"{facility_name} 様 御見積明細",
+                            )
+                            st.download_button(
+                                label="PowerPoint用表をダウンロード (.pptx)",
+                                data=pptx_bytes,
+                                file_name=f"{project_code}_{safe_name}_表.pptx",
+                                mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                            )
 
                     except PermissionError as pe:
                         st.error(f"権限エラー: {pe}")

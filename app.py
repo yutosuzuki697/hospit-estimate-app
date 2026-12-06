@@ -15,6 +15,7 @@ import pandas as pd
 from datetime import datetime
 from cost_master import render_cost_master_page
 from github_sync import sync_file_to_github
+from openpyxl.cell.cell import MergedCell
 
 st.set_page_config(page_title="HOSPIT Orbit / Navigation", layout="wide")
 
@@ -323,6 +324,16 @@ def add_history_record(record):
     with open(HISTORY_LOG_FILE, "w", encoding="utf-8") as f:
         json.dump(records, f, ensure_ascii=False, indent=2)
     sync_file_to_github(HISTORY_LOG_FILE, f"Add history: {record.get('project_code', '')}")
+
+def safe_set_cell(ws, coord: str, value):
+    cell = ws[coord]
+    if isinstance(cell, MergedCell):
+        for merged_range in ws.merged_cells.ranges:
+            if coord in merged_range:
+                ws.cell(row=merged_range.min_row, column=merged_range.min_col, value=value)
+                return
+    else:
+        cell.value = value
 
 # ------------------------------------------
 # 1. ユーザー管理
@@ -695,47 +706,47 @@ if role in ["internal_admin", "internal_user"]:
 
                             wb = openpyxl.load_workbook(template_bytes)
 
-                            # 1. 要件確定シート（機器類あり）へのデータ入力（元のまま）
+                            # 1. 要件確定シート（機器類あり）
                             if "要件確定シート（機器類あり）" in wb.sheetnames:
                                 ws_input = wb["要件確定シート（機器類あり）"]
                             else:
                                 ws_input = wb.active
 
-                            ws_input["F4"] = corp_name
-                            ws_input["W4"] = corp_zip
-                            ws_input["V5"] = corp_address
-                            ws_input["F6"] = facility_name
-                            ws_input["W6"] = facility_zip
-                            ws_input["V7"] = facility_address
-                            ws_input["V8"] = bed_count
-                            ws_input["H10"] = server_type
-                            ws_input["AL4"] = contract_years
-                            ws_input["F13"] = agency_name
+                            safe_set_cell(ws_input, "F4", corp_name)
+                            safe_set_cell(ws_input, "W4", corp_zip)
+                            safe_set_cell(ws_input, "V5", corp_address)
+                            safe_set_cell(ws_input, "F6", facility_name)
+                            safe_set_cell(ws_input, "W6", facility_zip)
+                            safe_set_cell(ws_input, "V7", facility_address)
+                            safe_set_cell(ws_input, "V8", bed_count)
+                            safe_set_cell(ws_input, "H10", server_type)
+                            safe_set_cell(ws_input, "AL4", contract_years)
+                            safe_set_cell(ws_input, "F13", agency_name)
 
-                            # 2. 要件確定シート（機器類なし）へのデータ入力（元のまま）
+                            # 2. 要件確定シート（機器類なし）
                             if "要件確定シート（機器類なし）" in wb.sheetnames:
                                 ws_input2 = wb["要件確定シート（機器類なし）"]
-                                ws_input2["F4"] = corp_name
-                                ws_input2["W4"] = corp_zip
-                                ws_input2["V5"] = corp_address
-                                ws_input2["F6"] = facility_name
-                                ws_input2["W6"] = facility_zip
-                                ws_input2["V7"] = facility_address
-                                ws_input2["V8"] = bed_count
-                                ws_input2["H10"] = server_type
-                                ws_input2["AL4"] = contract_years
+                                safe_set_cell(ws_input2, "F4", corp_name)
+                                safe_set_cell(ws_input2, "W4", corp_zip)
+                                safe_set_cell(ws_input2, "V5", corp_address)
+                                safe_set_cell(ws_input2, "F6", facility_name)
+                                safe_set_cell(ws_input2, "W6", facility_zip)
+                                safe_set_cell(ws_input2, "V7", facility_address)
+                                safe_set_cell(ws_input2, "V8", bed_count)
+                                safe_set_cell(ws_input2, "H10", server_type)
+                                safe_set_cell(ws_input2, "AL4", contract_years)
 
-                            # 3. 値引き設定の書き込み（元のまま：機器類あり側のみ）
+                            # 3. 値引き設定（機器類あり側のみ）
                             if "見積書シート案（機器類あり）" in wb.sheetnames:
                                 ws_quote = wb["見積書シート案（機器類あり）"]
                                 if has_discount:
-                                    ws_quote["Q74"] = 1
-                                    ws_quote["R74"] = "率" if discount_type == "割合（%）" else "額"
-                                    ws_quote["S74"] = discount_value
+                                    safe_set_cell(ws_quote, "Q74", 1)
+                                    safe_set_cell(ws_quote, "R74", "率" if discount_type == "割合（%）" else "額")
+                                    safe_set_cell(ws_quote, "S74", discount_value)
                                 else:
-                                    ws_quote["Q74"] = 0
-                                    ws_quote["R74"] = ""
-                                    ws_quote["S74"] = 0
+                                    safe_set_cell(ws_quote, "Q74", 0)
+                                    safe_set_cell(ws_quote, "R74", "")
+                                    safe_set_cell(ws_quote, "S74", 0)
 
                             ppt_sheet_name = "powerpoint用"
 

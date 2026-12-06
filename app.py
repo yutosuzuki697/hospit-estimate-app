@@ -695,41 +695,52 @@ if role in ["internal_admin", "internal_user"]:
 
                             wb = openpyxl.load_workbook(template_bytes)
 
-                            # 1. 要件確定シート（機器類あり / なし）へのデータ入力
-                            for req_sheet in ("要件確定シート（機器類あり）", "要件確定シート（機器類なし）"):
-                                if req_sheet in wb.sheetnames:
-                                    ws_req = wb[req_sheet]
-                                    ws_req["F4"] = corp_name
-                                    ws_req["W4"] = corp_zip
-                                    ws_req["V5"] = corp_address
-                                    ws_req["F6"] = facility_name
-                                    ws_req["W6"] = facility_zip
-                                    ws_req["V7"] = facility_address
-                                    ws_req["V8"] = bed_count
-                                    ws_req["H10"] = server_type
-                                    ws_req["AL4"] = contract_years
-                                    ws_req["F13"] = agency_name
+                            # 1. 要件確定シート（機器類あり）へのデータ入力（元のまま）
+                            if "要件確定シート（機器類あり）" in wb.sheetnames:
+                                ws_input = wb["要件確定シート（機器類あり）"]
+                            else:
+                                ws_input = wb.active
 
-                            # 2. 見積書シート案（機器類あり / なし）への値引き設定反映
-                            for quote_sheet in ("見積書シート案（機器類あり）", "見積書シート案（機器類なし）"):
-                                if quote_sheet in wb.sheetnames:
-                                    ws_quote = wb[quote_sheet]
-                                    if has_discount:
-                                        ws_quote["Q74"] = 1
-                                        ws_quote["R74"] = "率" if discount_type == "割合（%）" else "額"
-                                        ws_quote["S74"] = discount_value
-                                    else:
-                                        ws_quote["Q74"] = 0
-                                        ws_quote["R74"] = ""
-                                        ws_quote["S74"] = 0
+                            ws_input["F4"] = corp_name
+                            ws_input["W4"] = corp_zip
+                            ws_input["V5"] = corp_address
+                            ws_input["F6"] = facility_name
+                            ws_input["W6"] = facility_zip
+                            ws_input["V7"] = facility_address
+                            ws_input["V8"] = bed_count
+                            ws_input["H10"] = server_type
+                            ws_input["AL4"] = contract_years
+                            ws_input["F13"] = agency_name
+
+                            # 2. 要件確定シート（機器類なし）へのデータ入力（元のまま）
+                            if "要件確定シート（機器類なし）" in wb.sheetnames:
+                                ws_input2 = wb["要件確定シート（機器類なし）"]
+                                ws_input2["F4"] = corp_name
+                                ws_input2["W4"] = corp_zip
+                                ws_input2["V5"] = corp_address
+                                ws_input2["F6"] = facility_name
+                                ws_input2["W6"] = facility_zip
+                                ws_input2["V7"] = facility_address
+                                ws_input2["V8"] = bed_count
+                                ws_input2["H10"] = server_type
+                                ws_input2["AL4"] = contract_years
+
+                            # 3. 値引き設定の書き込み（元のまま：機器類あり側のみ）
+                            if "見積書シート案（機器類あり）" in wb.sheetnames:
+                                ws_quote = wb["見積書シート案（機器類あり）"]
+                                if has_discount:
+                                    ws_quote["Q74"] = 1
+                                    ws_quote["R74"] = "率" if discount_type == "割合（%）" else "額"
+                                    ws_quote["S74"] = discount_value
+                                else:
+                                    ws_quote["Q74"] = 0
+                                    ws_quote["R74"] = ""
+                                    ws_quote["S74"] = 0
 
                             ppt_sheet_name = "powerpoint用"
 
-                            # 3. 販売スキームに応じた宛先書き込みと出力シート切り替え
-                            # （代理店＝機器類なし / 病院直販＝機器類あり）
+                            # 4. 出力対象シートの切り替え（C5への書き込みは削除）
                             if is_dealer_scheme:
-                                if "見積書シート案（機器類なし）" in wb.sheetnames:
-                                    wb["見積書シート案（機器類なし）"]["C5"] = agency_name
                                 target_sheets = [
                                     "要件確定シート（機器類なし）",
                                     "試算案（機器類なし）",
@@ -744,8 +755,6 @@ if role in ["internal_admin", "internal_user"]:
                                     "按分表シート（機器類あり）",
                                 ]
                             else:
-                                if "見積書シート案（機器類あり）" in wb.sheetnames:
-                                    wb["見積書シート案（機器類あり）"]["C5"] = f"{corp_name} {facility_name} 御中".strip()
                                 target_sheets = [
                                     "要件確定シート（機器類あり）",
                                     "試算案（機器類あり）",
@@ -760,12 +769,12 @@ if role in ["internal_admin", "internal_user"]:
                                     "按分表シート（機器類なし）",
                                 ]
 
-                            # 4. 使わない方のシート群をすべて非表示にする
+                            # 5. 使わない方のシート群を非表示にする
                             for u_sheet in unused_sheets:
                                 if u_sheet in wb.sheetnames:
                                     wb[u_sheet].sheet_state = "hidden"
 
-                            # 5. 先にExcelファイルを保存して閉じる（この後に空行非表示を行う）
+                            # 6. Excelファイルを保存して閉じる
                             safe_name = facility_name if facility_name else "試算書"
                             timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
                             file_base_name = f"{project_code}_{safe_name}_{timestamp_str}"
@@ -776,7 +785,7 @@ if role in ["internal_admin", "internal_user"]:
                             wb.save(output_xlsx_path)
                             wb.close()
 
-                            # 6. 保存済みのExcelに対して「powerpoint用」シートの空行を非表示にする（上書き防止のため保存の後に実行）
+                            # 7. 保存済みのExcelに対して「powerpoint用」シートの空行を非表示にする
                             hide_empty_rows_in_ppt_sheet(
                                 output_xlsx_path,
                                 sheet_name=ppt_sheet_name,
@@ -785,10 +794,10 @@ if role in ["internal_admin", "internal_user"]:
                                     (42, 78),
                                     (91, 98),
                                 ],
-                                item_col=2,  # B列（項目）が空欄の行をすべて非表示にする
+                                item_col=2,
                             )
 
-                            # 7. LibreOffice(Linux互換モード)でPDF変換を実行
+                            # 8. LibreOfficeでPDF変換を実行
                             status.write("3/3 LibreOffice(Linux互換モード)でPDF変換を実行中...")
                             pdf_ok = export_multiple_sheets_to_pdf_linux(output_xlsx_path, target_sheets, output_pdf_path)
 

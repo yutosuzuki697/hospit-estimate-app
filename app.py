@@ -853,8 +853,10 @@ if role in ["internal_admin", "internal_user"]:
                     except PermissionError as pe:
                         st.error(f"権限エラー: {pe}")
                     except Exception as e:
+                        import traceback
                         st.error(f"エラーが発生しました: {e}")
-
+                        st.code(traceback.format_exc())
+                        
         # ------------------------------------------
         # タブ2: 過去の試算・提出履歴
         # ------------------------------------------

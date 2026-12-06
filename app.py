@@ -730,6 +730,8 @@ if role in ["internal_admin", "internal_user"]:
                             safe_set_cell(ws_input, "H10", server_type)
                             safe_set_cell(ws_input, "AL4", contract_years)
                             safe_set_cell(ws_input, "F13", agency_name)
+                            safe_set_cell(ws_input, "AJ2", project_code)
+                            safe_set_cell(ws_input, "AJ3", created_date)
 
                             # 2. 要件確定シート（機器類なし）
                             if "要件確定シート（機器類なし）" in wb.sheetnames:
@@ -743,6 +745,9 @@ if role in ["internal_admin", "internal_user"]:
                                 safe_set_cell(ws_input2, "V8", bed_count)
                                 safe_set_cell(ws_input2, "H10", server_type)
                                 safe_set_cell(ws_input2, "AL4", contract_years)
+                                safe_set_cell(ws_input2, "F13", agency_name)
+                                safe_set_cell(ws_input2, "AJ2", project_code)
+                                safe_set_cell(ws_input2, "AJ3", created_date)
 
                             # 3. 値引き設定（機器類あり側のみ）
                             if "見積書シート案（機器類あり）" in wb.sheetnames:

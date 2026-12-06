@@ -48,7 +48,7 @@ def find_libreoffice_exec() -> str:
                 return p
     return None
 
-def configure_openpyxl_page_setup(ws, print_area=None, orientation="portrait"):
+def configure_openpyxl_page_setup(ws, print_area=None, orientation="portrait", fit_to_height=1):
     """
     openpyxl だけでシートの印刷範囲と「横1ページ収め」を設定する（Linux完全対応）
     orientation: "portrait" (縦) または "landscape" (横)
@@ -58,11 +58,12 @@ def configure_openpyxl_page_setup(ws, print_area=None, orientation="portrait"):
 
     ws.page_setup.orientation = orientation
     ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.print_options.headings = False
 
     # 「シートを1ページ幅に収める（縦は自動）」を有効化
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.page_setup.fitToWidth = 1
-    ws.page_setup.fitToHeight = 0
+    ws.page_setup.fitToHeight = fit_to_height
 
 def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_names: list, output_pdf_path: str) -> bool:
     """
@@ -106,6 +107,12 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
                         ws,
                         print_area=["$A$1:$AG$38", "$AJ$1:$BP$38"],
                         orientation="landscape"
+                    )
+                elif name == "powerpoint用":
+                    configure_openpyxl_page_setup(
+                        ws,
+                        orientation="portrait",
+                        fit_to_height=0,
                     )
 
         wb.save(temp_xlsx)
@@ -198,6 +205,53 @@ def hide_empty_rows_in_tables(
         return
 
     # 2. 元のExcelファイルを開いて該当行を非表示（hidden=True）に設定
+    wb_edit = openpyxl.load_workbook(xlsx_path, data_only=False)
+    ws_edit = wb_edit[sheet_name]
+    for r in rows_to_hide:
+        ws_edit.row_dimensions[r].hidden = True
+
+    wb_edit.save(xlsx_path)
+    wb_edit.close()
+
+def hide_empty_rows_in_ppt_sheet(xlsx_path: str, sheet_name: str, row_ranges: list[tuple[int, int]], item_col: int = 2):
+    """
+    LibreOfficeで数式再計算したあと、指定した行範囲の中で
+    「項目列（item_col: B列なら2）」が空欄の行をすべて非表示（hidden=True）にする
+    """
+    tmp_dir = tempfile.mkdtemp()
+    cmd = [
+        "libreoffice",
+        "--headless",
+        "--convert-to",
+        "xlsx",
+        "--outdir",
+        tmp_dir,
+        xlsx_path,
+    ]
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    recalc_path = os.path.join(tmp_dir, os.path.basename(xlsx_path))
+    if res.returncode != 0 or not os.path.exists(recalc_path):
+        recalc_path = xlsx_path
+
+    wb_val = openpyxl.load_workbook(recalc_path, data_only=True)
+    if sheet_name not in wb_val.sheetnames:
+        wb_val.close()
+        return
+
+    ws_val = wb_val[sheet_name]
+    rows_to_hide = set()
+
+    for start_r, end_r in row_ranges:
+        for r in range(start_r, end_r + 1):
+            val = ws_val.cell(row=r, column=item_col).value
+            if val is None or str(val).strip() == "":
+                rows_to_hide.add(r)
+
+    wb_val.close()
+
+    if not rows_to_hide:
+        return
+
     wb_edit = openpyxl.load_workbook(xlsx_path, data_only=False)
     ws_edit = wb_edit[sheet_name]
     for r in rows_to_hide:
@@ -683,6 +737,17 @@ if role in ["internal_admin", "internal_user"]:
                                 (42, 78, 2, 7),   # 表2: 20行目〜32行目, B列(2)〜F列(6)
                                 (91, 98, 2, 7),   # 表3: 37行目〜50行目, B列(2)〜F列(6)
                             ]
+                            hide_empty_rows_in_ppt_sheet(
+                                output_xlsx_path,
+                                sheet_name="PowerPoint用シート名",  # ← 実際のシート名
+                                row_ranges=[
+                                    (6, 33),
+                                    (42, 78),
+                                    (91, 98),
+                                ],
+                                item_col=2,     # ← 「項目」が書かれている列番号（B列なら2）
+                            )
+
                             hide_empty_rows_in_tables(output_xlsx_path, ppt_sheet_name, ppt_table_ranges)
 
                             status.write("3/3 LibreOffice(Linux互換モード)でPDF変換を実行中...")

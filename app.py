@@ -495,7 +495,26 @@ if role in ["internal_admin", "internal_user"]:
             st.subheader("4. 試算条件")
             col_cond1, col_cond2 = st.columns(2)
             with col_cond1:
-                scheme_type = st.radio("販売スキーム", ["新スキーム（代理店機器調達・キッティング役務請求）", "従来スキーム（機器本体込み販売）"])
+                scheme_type = st.radio(
+                    "販売スキーム（機器類の有無）を選択",
+                    options=[
+                        "販売代理店経由（機器類あり）",
+                        "病院直販（機器類なし・卸売なし）",
+                    ],
+                    horizontal=True,
+                    key="scheme_type",
+                )
+
+                is_dealer_scheme = (scheme_type == "販売代理店経由（機器類あり）")
+
+                dealer_name = ""
+                if is_dealer_scheme:
+                    dealer_name = st.text_input(
+                        "販売代理店名（代理店向け見積書の宛先）",
+                        value="",
+                        placeholder="例：〇〇メディカル株式会社 御中",
+                        key="dealer_name",
+                    ).strip()
                 bed_count = st.number_input("病床数", min_value=1, value=100, step=1)
             with col_cond2:
                 server_type = st.selectbox("サーバータイプ", ["オンプレ", "クラウド"])
@@ -556,8 +575,8 @@ if role in ["internal_admin", "internal_user"]:
                             
                             wb = openpyxl.load_workbook(template_bytes)
 
-                            if "要件確定シート" in wb.sheetnames:
-                                ws_input = wb["要件確定シート"]
+                            if "要件確定シート（機器類あり）" in wb.sheetnames:
+                                ws_input = wb["要件確定シート（機器類あり）"]
                             else:
                                 ws_input = wb.active
 
@@ -572,8 +591,20 @@ if role in ["internal_admin", "internal_user"]:
                             ws_input["H10"] = server_type
                             ws_input["AL4"] = contract_years
                             ws_input["F13"] = agency_name
+
+                            ws_input2 = wb["要件確定シート（機器類なし）"]
+
+                            ws_input2["F4"] = corp_name
+                            ws_input2["W4"] = corp_zip
+                            ws_input2["V5"] = corp_address
+                            ws_input2["F6"] = facility_name
+                            ws_input2["W6"] = facility_zip
+                            ws_input2["V7"] = facility_address
+                            ws_input2["V8"] = bed_count
+                            ws_input2["H10"] = server_type
+                            ws_input2["AL4"] = contract_years
                             
-                            ws_quote = wb["見積書シート案"]
+                            ws_quote = wb["見積書シート案（機器類あり）"]
                             if has_discount:
                                 ws_quote["Q74"] = 1
                                 ws_quote["R74"] = "率" if discount_type == "割合（%）" else "額"
@@ -594,9 +625,30 @@ if role in ["internal_admin", "internal_user"]:
                             wb.close()
 
                             status.write("3/3 LibreOffice(Linux互換モード)でPDF変換を実行中...")
-                            target_sheets = ["要件確定シート", "試算案（機械類あり）", "見積書シート案", "按分表シート"]
-                            pdf_ok = export_multiple_sheets_to_pdf_linux(output_xlsx_path, target_sheets, output_pdf_path)
+                            # 1. 両方のシート（または該当シート）に宛先等を書き込み
+                            if is_dealer_scheme:
+                                if "見積書シート_代理店" in wb.sheetnames:
+                                    wb["見積書シート_代理店"]["C5"] = dealer_name
+                                # 出力対象のシートリスト
+                                target_sheets = ["要件確定シート（機器類あり）", "試算案（機器類あり）", "見積書シート_代理店（機器類あり）", "按分表シート（機器類あり）"]
+                                unused_sheet = "見積書シート_病院直販"
+                            else:
+                                if "見積書シート_病院直販" in wb.sheetnames:
+                                    wb["見積書シート_病院直販"]["C5"] = f"{corp_name} {facility_name} 御中".strip()
+                                # 出力対象のシートリスト
+                                target_sheets = ["要件確定シート（機器類なし）", "試算案（機器類なし）", "見積書シート_病院直販（機器類なし）", "按分表シート（機器類なし）"]
+                                unused_sheet = "見積書シート_代理店"
 
+                            # 2. 出力用Excelファイルに不要な方のシートを残さない場合は削除
+                            # （※試算案や他シートから参照されている場合は削除せず非表示 wb[unused_sheet].sheet_state = "hidden" にする）
+                            if unused_sheet in wb.sheetnames:
+                                wb[unused_sheet].sheet_state = "hidden"
+
+                            wb.save(output_xlsx_path)
+                            wb.close()
+
+                            # 3. 選択されたスキーム用の target_sheets だけをPDFに変換
+                            pdf_ok = export_multiple_sheets_to_pdf_linux(output_xlsx_path, target_sheets, output_pdf_path)
                             new_record = {
                                 "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                                 "project_code": project_code,

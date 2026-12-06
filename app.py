@@ -121,7 +121,7 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
                     # ★ 3つの表をそれぞれ1ページずつ分けて出力（表の左上〜右下の範囲を指定）
                     configure_openpyxl_page_setup(
                         ws,
-                        print_area=["$B$2:$G$35", "$B$40:$G$80", "$B$89:$G$100"],
+                        print_area=["$B$2:$G$35", "$B$37:$G$80", "$B$86:$G$100"],
                         orientation="portrait",
                         fit_to_height=1,
                     )

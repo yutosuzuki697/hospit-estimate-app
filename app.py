@@ -49,21 +49,20 @@ def find_libreoffice_exec() -> str:
     return None
 
 def configure_openpyxl_page_setup(ws, print_area=None, orientation="portrait", fit_to_height=1):
-    """
-    openpyxl だけでシートの印刷範囲と「横1ページ収め」を設定する（Linux完全対応）
-    orientation: "portrait" (縦) または "landscape" (横)
-    """
-    if print_area:
-        ws.print_area = print_area
+    # ★ 全シート共通：左端・上の行列番号（目盛り）の印刷を必ずオフにする
+    ws.print_options.headings = False
+    ws.print_options.gridLines = False
 
     ws.page_setup.orientation = orientation
     ws.page_setup.paperSize = ws.PAPERSIZE_A4
-    ws.print_options.headings = False
 
-    # 「シートを1ページ幅に収める（縦は自動）」を有効化
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.page_setup.fitToWidth = 1
     ws.page_setup.fitToHeight = fit_to_height
+
+    if print_area:
+        ws.print_area = print_area
+
 
 def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_names: list, output_pdf_path: str) -> bool:
     """
@@ -75,7 +74,6 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
         print("エラー: LibreOffice が見つかりません。")
         return False
 
-    # PDF変換専用の一時Excelファイルを作成（不要シートを隠すため）
     temp_xlsx = excel_source_path.replace(".xlsx", "_for_pdf.xlsx")
     try:
         wb = openpyxl.load_workbook(excel_source_path)
@@ -83,36 +81,48 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
         for ws in wb.worksheets:
             name = ws.title
             if name not in target_sheet_names:
-                # PDF化対象外のシートは非表示にする（LibreOfficeは非表示シートをPDFから除外する）
                 ws.sheet_state = "hidden"
             else:
                 ws.sheet_state = "visible"
-                # シート別の印刷範囲＆向き設定
                 if name in ("要件確定シート（機器類あり）", "要件確定シート（機器類なし）"):
-                    configure_openpyxl_page_setup(ws, print_area=None, orientation="portrait")
-                elif name in ("試算案（機器類あり）", "試算案（機器類なし）"):
+                    configure_openpyxl_page_setup(ws, print_area=None, orientation="portrait", fit_to_height=1)
+                elif name == "試算案（機器類あり）":
+                    # ★ 機器類なしの表($A$80:$O$105)を除外し、機器類ありの2表だけ出力
+                    configure_openpyxl_page_setup(
+                        ws,
+                        print_area=["$A$1:$O$69", "$AC$1:$AQ$101"],
+                        orientation="portrait",
+                        fit_to_height=1,
+                    )
+                elif name == "試算案（機器類なし）":
                     configure_openpyxl_page_setup(
                         ws,
                         print_area=["$A$1:$O$69", "$AC$1:$AQ$101", "$A$80:$O$105"],
-                        orientation="portrait"
+                        orientation="portrait",
+                        fit_to_height=1,
                     )
                 elif name in ("見積書シート案（機器類あり）", "見積書シート案（機器類なし）"):
+                    # ★ カンマをコロン($A$172:$P$217)に修正
                     configure_openpyxl_page_setup(
                         ws,
-                        print_area=["$A$1:$P$85", "$A$86:$P$164","$A$172,$P$217"],
-                        orientation="portrait"
+                        print_area=["$A$1:$P$85", "$A$86:$P$164", "$A$172:$P$217"],
+                        orientation="portrait",
+                        fit_to_height=1,
                     )
                 elif name in ("按分表シート（機器類あり）", "按分表シート（機器類なし）"):
                     configure_openpyxl_page_setup(
                         ws,
                         print_area=["$A$1:$AG$38", "$AJ$1:$BP$38"],
-                        orientation="landscape"
+                        orientation="landscape",
+                        fit_to_height=1,
                     )
                 elif name == "powerpoint用":
+                    # ★ 3つの表をそれぞれ1ページずつ分けて出力（表の左上〜右下の範囲を指定）
                     configure_openpyxl_page_setup(
                         ws,
+                        print_area=["$B$2:$G$35", "$B$40:$G$80", "$B$89:$G$100"],
                         orientation="portrait",
-                        fit_to_height=0,
+                        fit_to_height=1,
                     )
 
         wb.save(temp_xlsx)
@@ -121,7 +131,6 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
         out_dir = os.path.dirname(os.path.abspath(output_pdf_path))
         abs_temp_xlsx = os.path.abspath(temp_xlsx)
 
-        # LibreOffice をヘッドレス（画面なし）モードで起動してPDF変換＆数式再計算
         cmd = [
             soffice_bin,
             "--headless",
@@ -131,7 +140,6 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
         ]
         result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
 
-        # LibreOfficeが出力したPDFファイル名（_for_pdf.pdf）を目的のファイル名にリネーム
         generated_pdf = os.path.join(out_dir, os.path.basename(temp_xlsx).replace(".xlsx", ".pdf"))
         if os.path.exists(generated_pdf):
             if os.path.exists(output_pdf_path):
@@ -146,7 +154,6 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
         print(f"Linux方式PDF出力エラー: {e}")
         return False
     finally:
-        # 一時用Excelファイルを削除
         if os.path.exists(temp_xlsx):
             try:
                 os.remove(temp_xlsx)
@@ -218,17 +225,15 @@ def hide_empty_rows_in_ppt_sheet(
     sheet_name: str,
     row_ranges: list[tuple[int, int]],
     item_col: int = 2,
-    amount_col: int | None = None,
 ):
     """
-    LibreOfficeで数式再計算したあと、指定行範囲の中で
-    1. 項目列(item_col)が空欄（None / "" / 空白 / "-"）
-    2. または金額列(amount_col)が 0 または空欄
-    の行をすべて hidden=True（非表示）にして上に詰める
+    find_libreoffice_exec() を使って数式再計算したあと、
+    指定行範囲の中で項目列(item_col)が空欄の行を hidden=True にする
     """
+    soffice_bin = find_libreoffice_exec() or "libreoffice"
     tmp_dir = tempfile.mkdtemp()
     cmd = [
-        "libreoffice",
+        soffice_bin,
         "--headless",
         "--convert-to",
         "xlsx",
@@ -251,22 +256,8 @@ def hide_empty_rows_in_ppt_sheet(
 
     for start_r, end_r in row_ranges:
         for r in range(start_r, end_r + 1):
-            item_val = ws_val.cell(row=r, column=item_col).value
-            item_str = "" if item_val is None else str(item_val).strip()
-
-            # 項目が空欄（またはハイフン・0）なら非表示対象
-            is_item_empty = item_str in ("", "-", "－", "0")
-
-            # 金額列が指定されている場合、金額が 0 または空欄でも非表示対象にする
-            is_amount_empty = False
-            if amount_col is not None:
-                amt_val = ws_val.cell(row=r, column=amount_col).value
-                if amt_val is None or str(amt_val).strip() in ("", "0", "0.0", "-"):
-                    is_amount_empty = True
-                elif isinstance(amt_val, (int, float)) and amt_val == 0:
-                    is_amount_empty = True
-
-            if is_item_empty or is_amount_empty:
+            val = ws_val.cell(row=r, column=item_col).value
+            if val is None or str(val).strip() in ("", "-", "－", "0"):
                 rows_to_hide.add(r)
 
     wb_val.close()
@@ -701,48 +692,80 @@ if role in ["internal_admin", "internal_user"]:
                             status.write("1/3 テンプレート読み込み & データ入力中...")
                             with open(TEMPLATE_FILE, "rb") as f_tpl:
                                 template_bytes = io.BytesIO(f_tpl.read())
-                            
+
                             wb = openpyxl.load_workbook(template_bytes)
 
-                            if "要件確定シート（機器類あり）" in wb.sheetnames:
-                                ws_input = wb["要件確定シート（機器類あり）"]
+                            # 1. 要件確定シート（機器類あり / なし）へのデータ入力
+                            for req_sheet in ("要件確定シート（機器類あり）", "要件確定シート（機器類なし）"):
+                                if req_sheet in wb.sheetnames:
+                                    ws_req = wb[req_sheet]
+                                    ws_req["F4"] = corp_name
+                                    ws_req["W4"] = corp_zip
+                                    ws_req["V5"] = corp_address
+                                    ws_req["F6"] = facility_name
+                                    ws_req["W6"] = facility_zip
+                                    ws_req["V7"] = facility_address
+                                    ws_req["V8"] = bed_count
+                                    ws_req["H10"] = server_type
+                                    ws_req["AL4"] = contract_years
+                                    ws_req["F13"] = agency_name
+
+                            # 2. 見積書シート案（機器類あり / なし）への値引き設定反映
+                            for quote_sheet in ("見積書シート案（機器類あり）", "見積書シート案（機器類なし）"):
+                                if quote_sheet in wb.sheetnames:
+                                    ws_quote = wb[quote_sheet]
+                                    if has_discount:
+                                        ws_quote["Q74"] = 1
+                                        ws_quote["R74"] = "率" if discount_type == "割合（%）" else "額"
+                                        ws_quote["S74"] = discount_value
+                                    else:
+                                        ws_quote["Q74"] = 0
+                                        ws_quote["R74"] = ""
+                                        ws_quote["S74"] = 0
+
+                            ppt_sheet_name = "powerpoint用"
+
+                            # 3. 販売スキームに応じた宛先書き込みと出力シート切り替え
+                            # （代理店＝機器類なし / 病院直販＝機器類あり）
+                            if is_dealer_scheme:
+                                if "見積書シート案（機器類なし）" in wb.sheetnames:
+                                    wb["見積書シート案（機器類なし）"]["C5"] = agency_name
+                                target_sheets = [
+                                    "要件確定シート（機器類なし）",
+                                    "試算案（機器類なし）",
+                                    "見積書シート案（機器類なし）",
+                                    "按分表シート（機器類なし）",
+                                    ppt_sheet_name,
+                                ]
+                                unused_sheets = [
+                                    "要件確定シート（機器類あり）",
+                                    "試算案（機器類あり）",
+                                    "見積書シート案（機器類あり）",
+                                    "按分表シート（機器類あり）",
+                                ]
                             else:
-                                ws_input = wb.active
+                                if "見積書シート案（機器類あり）" in wb.sheetnames:
+                                    wb["見積書シート案（機器類あり）"]["C5"] = f"{corp_name} {facility_name} 御中".strip()
+                                target_sheets = [
+                                    "要件確定シート（機器類あり）",
+                                    "試算案（機器類あり）",
+                                    "見積書シート案（機器類あり）",
+                                    "按分表シート（機器類あり）",
+                                    ppt_sheet_name,
+                                ]
+                                unused_sheets = [
+                                    "要件確定シート（機器類なし）",
+                                    "試算案（機器類なし）",
+                                    "見積書シート案（機器類なし）",
+                                    "按分表シート（機器類なし）",
+                                ]
 
-                            # セル代入（確定番地）
-                            ws_input["F4"] = corp_name
-                            ws_input["W4"] = corp_zip
-                            ws_input["V5"] = corp_address
-                            ws_input["F6"] = facility_name
-                            ws_input["W6"] = facility_zip
-                            ws_input["V7"] = facility_address
-                            ws_input["V8"] = bed_count
-                            ws_input["H10"] = server_type
-                            ws_input["AL4"] = contract_years
-                            ws_input["F13"] = agency_name
+                            # 4. 使わない方のシート群をすべて非表示にする
+                            for u_sheet in unused_sheets:
+                                if u_sheet in wb.sheetnames:
+                                    wb[u_sheet].sheet_state = "hidden"
 
-                            ws_input2 = wb["要件確定シート（機器類なし）"]
-
-                            ws_input2["F4"] = corp_name
-                            ws_input2["W4"] = corp_zip
-                            ws_input2["V5"] = corp_address
-                            ws_input2["F6"] = facility_name
-                            ws_input2["W6"] = facility_zip
-                            ws_input2["V7"] = facility_address
-                            ws_input2["V8"] = bed_count
-                            ws_input2["H10"] = server_type
-                            ws_input2["AL4"] = contract_years
-                            
-                            ws_quote = wb["見積書シート案（機器類あり）"]
-                            if has_discount:
-                                ws_quote["Q74"] = 1
-                                ws_quote["R74"] = "率" if discount_type == "割合（%）" else "額"
-                                ws_quote["S74"] = discount_value
-                            else:
-                                ws_quote["Q74"] = 0
-                                ws_quote["R74"] = ""
-                                ws_quote["S74"] = 0
-
+                            # 5. 先にExcelファイルを保存して閉じる（この後に空行非表示を行う）
                             safe_name = facility_name if facility_name else "試算書"
                             timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
                             file_base_name = f"{project_code}_{safe_name}_{timestamp_str}"
@@ -753,50 +776,22 @@ if role in ["internal_admin", "internal_user"]:
                             wb.save(output_xlsx_path)
                             wb.close()
 
-                            ppt_sheet_name = "powerpoint用"  # ← 実際の5つ目のシート名に変更
-                            ppt_table_ranges = [
-                                (6, 33, 2, 7),    # 表1: 5行目〜15行目, B列(2)〜F列(6) ※ヘッダー行は含めない
-                                (42, 78, 2, 7),   # 表2: 20行目〜32行目, B列(2)〜F列(6)
-                                (91, 98, 2, 7),   # 表3: 37行目〜50行目, B列(2)〜F列(6)
-                            ]
+                            # 6. 保存済みのExcelに対して「powerpoint用」シートの空行を非表示にする（上書き防止のため保存の後に実行）
                             hide_empty_rows_in_ppt_sheet(
                                 output_xlsx_path,
-                                sheet_name="PowerPoint用シート名",  # ← 実際のシート名
+                                sheet_name=ppt_sheet_name,
                                 row_ranges=[
                                     (6, 33),
                                     (42, 78),
                                     (91, 98),
                                 ],
-                                item_col=2,     # ← 「項目」が書かれている列番号（B列なら2）
+                                item_col=2,  # B列（項目）が空欄の行をすべて非表示にする
                             )
 
-                            hide_empty_rows_in_tables(output_xlsx_path, ppt_sheet_name, ppt_table_ranges)
-
+                            # 7. LibreOffice(Linux互換モード)でPDF変換を実行
                             status.write("3/3 LibreOffice(Linux互換モード)でPDF変換を実行中...")
-                            # 1. 両方のシート（または該当シート）に宛先等を書き込み
-                            if is_dealer_scheme:
-                                if "見積書シート_代理店" in wb.sheetnames:
-                                    wb["見積書シート_代理店"]["C5"] = agency_name
-                                # 出力対象のシートリスト
-                                target_sheets = ["要件確定シート（機器類なし）", "試算案（機器類なし）", "見積書シート案（機器類なし）", "按分表シート（機器類なし）", ppt_sheet_name]
-                                unused_sheet = "見積書シート_病院直販"
-                            else:
-                                if "見積書シート_病院直販" in wb.sheetnames:
-                                    wb["見積書シート_病院直販"]["C5"] = f"{corp_name} {facility_name} 御中".strip()
-                                # 出力対象のシートリスト
-                                target_sheets = ["要件確定シート（機器類あり）", "試算案（機器類あり）", "見積書シート案（機器類あり）", "按分表シート（機器類あり）", ppt_sheet_name]
-                                unused_sheet = "見積書シート_代理店"
-
-                            # 2. 出力用Excelファイルに不要な方のシートを残さない場合は削除
-                            # （※試算案や他シートから参照されている場合は削除せず非表示 wb[unused_sheet].sheet_state = "hidden" にする）
-                            if unused_sheet in wb.sheetnames:
-                                wb[unused_sheet].sheet_state = "hidden"
-
-                            wb.save(output_xlsx_path)
-                            wb.close()
-
-                            # 3. 選択されたスキーム用の target_sheets だけをPDFに変換
                             pdf_ok = export_multiple_sheets_to_pdf_linux(output_xlsx_path, target_sheets, output_pdf_path)
+
                             new_record = {
                                 "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                                 "project_code": project_code,
@@ -808,7 +803,7 @@ if role in ["internal_admin", "internal_user"]:
                                 "contract_years": contract_years,
                                 "author": user["user_name"],
                                 "xlsx_file": f"{file_base_name}.xlsx",
-                                "pdf_file": f"{file_base_name}.pdf" if pdf_ok else None
+                                "pdf_file": f"{file_base_name}.pdf" if pdf_ok else None,
                             }
                             add_history_record(new_record)
 
@@ -833,15 +828,15 @@ if role in ["internal_admin", "internal_user"]:
                                 label="Excelをダウンロード",
                                 data=excel_bytes,
                                 file_name=f"{project_code}_{safe_name}.xlsx",
-                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                             )
                         with dl_col2:
                             if pdf_bytes:
                                 st.download_button(
-                                    label="PDFをダウンロード（Linux互換・4シート）",
+                                    label="PDFをダウンロード（5シート）",
                                     data=pdf_bytes,
                                     file_name=f"{project_code}_{safe_name}.pdf",
-                                    mime="application/pdf"
+                                    mime="application/pdf",
                                 )
                             else:
                                 st.warning("PDF生成に失敗しました。LibreOfficeがインストールされているか確認してください。")

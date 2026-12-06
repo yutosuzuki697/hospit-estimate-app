@@ -650,6 +650,14 @@ if role in ["internal_admin", "internal_user"]:
             with col_cond2:
                 server_type = st.selectbox("サーバータイプ", ["オンプレ", "クラウド"])
                 contract_years = st.selectbox("契約期間", ["6年", "7年"])
+                agreement_rate = st.number_input(
+                    "稼働率（同意率）（%）",
+                    min_value=0.0,
+                    max_value=100.0,
+                    value=85.0,
+                    step=1.0,
+                    format="%.1f",
+                )
 
             # --- 値引き設定の入力UI ---
             st.markdown("#### 値引き設定")
@@ -749,6 +757,14 @@ if role in ["internal_admin", "internal_user"]:
                                     safe_set_cell(ws_quote, "S74", 0)
 
                             ppt_sheet_name = "powerpoint用"
+
+                            # 4. 稼働率（同意率）の書き込み（機器類あり・なし両方の Q3 と AZ3 の計4箇所）
+                            agreement_rate_decimal = agreement_rate / 100.0
+                            for alloc_sheet in ("按分表シート（機器類あり）", "按分表シート（機器類なし）"):
+                                if alloc_sheet in wb.sheetnames:
+                                    ws_alloc = wb[alloc_sheet]
+                                    safe_set_cell(ws_alloc, "Q3", agreement_rate_decimal)
+                                    safe_set_cell(ws_alloc, "AZ3", agreement_rate_decimal)
 
                             # 4. 出力対象シートの切り替え（C5への書き込みは削除）
                             if is_dealer_scheme:

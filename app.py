@@ -88,10 +88,10 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
                 if name in ("要件確定シート（機器類あり）", "要件確定シート（機器類なし）"):
                     configure_openpyxl_page_setup(ws, print_area=None, orientation="portrait", fit_to_height=1)
                 elif name == "試算案（機器類あり）":
-                    # ★ 機器類なしの表($A$80:$O$105)を除外し、機器類ありの2表だけ出力
+                    # ★ AC列側は上半分($AC$1:$AQ$69)だけにして、下半分にある機器類なしの表を除外する
                     configure_openpyxl_page_setup(
                         ws,
-                        print_area=["$A$1:$O$69", "$AC$1:$AQ$101"],
+                        print_area=["$A$1:$O$69", "$AC$1:$AQ$69"],
                         orientation="portrait",
                         fit_to_height=1,
                     )
@@ -700,7 +700,7 @@ if role in ["internal_admin", "internal_user"]:
                 else:
                     try:
                         with st.status("試算処理を実行中...", expanded=True) as status:
-                            status.write("1/3 テンプレート読み込み & データ入力中[最新]...")
+                            status.write("1/3 テンプレート読み込み & データ入力中...")
                             with open(TEMPLATE_FILE, "rb") as f_tpl:
                                 template_bytes = io.BytesIO(f_tpl.read())
 

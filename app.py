@@ -9,12 +9,12 @@ import urllib.request
 import re
 import time
 import subprocess
+import tempfile
 import shutil
 import pandas as pd
 from datetime import datetime
 from cost_master import render_cost_master_page
 from github_sync import sync_file_to_github
-from pptx_export import create_ppt_table_from_excel
 
 st.set_page_config(page_title="HOSPIT Orbit / Navigation", layout="wide")
 
@@ -145,6 +145,66 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
                 os.remove(temp_xlsx)
             except Exception:
                 pass
+
+def hide_empty_rows_in_tables(
+    xlsx_path: str,
+    sheet_name: str,
+    table_ranges: list[tuple[int, int, int, int]],
+):
+    """
+    LibreOfficeで数式を再計算した結果をもとに、
+    指定された複数の表範囲 (start_row, end_row, min_col, max_col) について
+    空行を hidden=True（非表示＝PDF出力時に上に詰まる）にする。
+    """
+    # 1. LibreOfficeで数式計算済みの値を一時ファイルから取得
+    tmp_dir = tempfile.mkdtemp()
+    cmd = [
+        "libreoffice",
+        "--headless",
+        "--convert-to",
+        "xlsx",
+        "--outdir",
+        tmp_dir,
+        xlsx_path,
+    ]
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    recalc_path = os.path.join(tmp_dir, os.path.basename(xlsx_path))
+    if res.returncode != 0 or not os.path.exists(recalc_path):
+        recalc_path = xlsx_path
+
+    wb_val = openpyxl.load_workbook(recalc_path, data_only=True)
+    if sheet_name not in wb_val.sheetnames:
+        wb_val.close()
+        return
+
+    ws_val = wb_val[sheet_name]
+    rows_to_hide = set()
+
+    for start_row, end_row, min_col, max_col in table_ranges:
+        for r in range(start_row, end_row + 1):
+            is_empty = True
+            for c in range(min_col, max_col + 1):
+                val = ws_val.cell(row=r, column=c).value
+                # None、空文字、空白のみ、または 0円扱いの空欄は空とみなす
+                if val is not None and str(val).strip() != "":
+                    is_empty = False
+                    break
+            if is_empty:
+                rows_to_hide.add(r)
+
+    wb_val.close()
+
+    if not rows_to_hide:
+        return
+
+    # 2. 元のExcelファイルを開いて該当行を非表示（hidden=True）に設定
+    wb_edit = openpyxl.load_workbook(xlsx_path, data_only=False)
+    ws_edit = wb_edit[sheet_name]
+    for r in rows_to_hide:
+        ws_edit.row_dimensions[r].hidden = True
+
+    wb_edit.save(xlsx_path)
+    wb_edit.close()
 
 # ------------------------------------------
 # 0. マスタ設定 & 履歴管理関数
@@ -617,6 +677,14 @@ if role in ["internal_admin", "internal_user"]:
                             wb.save(output_xlsx_path)
                             wb.close()
 
+                            ppt_sheet_name = "powerpoint用"  # ← 実際の5つ目のシート名に変更
+                            ppt_table_ranges = [
+                                (6, 33, 2, 7),    # 表1: 5行目〜15行目, B列(2)〜F列(6) ※ヘッダー行は含めない
+                                (42, 78, 2, 7),   # 表2: 20行目〜32行目, B列(2)〜F列(6)
+                                (91, 98, 2, 7),   # 表3: 37行目〜50行目, B列(2)〜F列(6)
+                            ]
+                            hide_empty_rows_in_tables(output_xlsx_path, ppt_sheet_name, ppt_table_ranges)
+
                             status.write("3/3 LibreOffice(Linux互換モード)でPDF変換を実行中...")
                             # 1. 両方のシート（または該当シート）に宛先等を書き込み
                             if is_dealer_scheme:
@@ -629,7 +697,7 @@ if role in ["internal_admin", "internal_user"]:
                                 if "見積書シート_病院直販" in wb.sheetnames:
                                     wb["見積書シート_病院直販"]["C5"] = f"{corp_name} {facility_name} 御中".strip()
                                 # 出力対象のシートリスト
-                                target_sheets = ["要件確定シート（機器類あり）", "試算案（機器類あり）", "見積書シート_病院直販（機器類あり）", "按分表シート（機器類あり）"]
+                                target_sheets = ["要件確定シート（機器類あり", "試算案（機器類あり）", "見積書シート_病院直販（機器類あり）", "按分表シート（機器類あり）"]
                                 unused_sheet = "見積書シート_代理店"
 
                             # 2. 出力用Excelファイルに不要な方のシートを残さない場合は削除
@@ -672,7 +740,7 @@ if role in ["internal_admin", "internal_user"]:
                             with open(output_pdf_path, "rb") as f_pdf:
                                 pdf_bytes = f_pdf.read()
 
-                        dl_col1, dl_col2, dl_col3 = st.columns(3)
+                        dl_col1, dl_col2 = st.columns(2)
                         with dl_col1:
                             st.download_button(
                                 label="Excelをダウンロード",
@@ -690,23 +758,6 @@ if role in ["internal_admin", "internal_user"]:
                                 )
                             else:
                                 st.warning("PDF生成に失敗しました。LibreOfficeがインストールされているか確認してください。")
-                        with dl_col3:
-                            # ※Excelシートの「PowerPoint用表」の範囲（例：10行目〜35行目、B列(2)〜G列(7)）を指定
-                            pptx_bytes = create_ppt_table_from_excel(
-                                xlsx_path=output_xlsx_path,
-                                sheet_name="powerpoint用",  
-                                start_row=1,
-                                end_row=100,
-                                min_col=1,
-                                max_col=8,
-                                slide_title=f"{facility_name} 様 御見積明細",
-                            )
-                            st.download_button(
-                                label="PowerPoint用表をダウンロード (.pptx)",
-                                data=pptx_bytes,
-                                file_name=f"{project_code}_{safe_name}_表.pptx",
-                                mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                            )
 
                     except PermissionError as pe:
                         st.error(f"権限エラー: {pe}")

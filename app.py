@@ -79,16 +79,25 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
     try:
         wb = openpyxl.load_workbook(excel_source_path)
 
-        for ws in wb.worksheets:
+        first_visible_idx = None
+        for idx, ws in enumerate(wb.worksheets):
             name = ws.title
+            # 選択状態（tabSelected）を一旦すべて解除
+            if ws.views and ws.views.sheetView:
+                ws.views.sheetView[0].tabSelected = False
+
             if name not in target_sheet_names:
                 ws.sheet_state = "hidden"
             else:
                 ws.sheet_state = "visible"
+                if first_visible_idx is None:
+                    first_visible_idx = idx
+                    if ws.views and ws.views.sheetView:
+                        ws.views.sheetView[0].tabSelected = True
+
                 if name in ("要件確定シート（機器類あり）", "要件確定シート（機器類なし）"):
                     configure_openpyxl_page_setup(ws, print_area=None, orientation="portrait", fit_to_height=1)
                 elif name == "試算案（機器類あり）":
-                    # ★ AC列側は上半分($AC$1:$AQ$69)だけにして、下半分にある機器類なしの表を除外する
                     configure_openpyxl_page_setup(
                         ws,
                         print_area=["$A$1:$O$69", "$AC$1:$AQ$69"],
@@ -103,7 +112,6 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
                         fit_to_height=1,
                     )
                 elif name in ("見積書シート案（機器類あり）", "見積書シート案（機器類なし）"):
-                    # ★ カンマをコロン($A$172:$P$217)に修正
                     configure_openpyxl_page_setup(
                         ws,
                         print_area=["$A$1:$P$85", "$A$86:$P$164", "$A$172:$P$217"],
@@ -118,13 +126,16 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
                         fit_to_height=1,
                     )
                 elif name == "powerpoint用":
-                    # ★ 3つの表をそれぞれ1ページずつ分けて出力（表の左上〜右下の範囲を指定）
                     configure_openpyxl_page_setup(
                         ws,
                         print_area=["$B$2:$G$35", "$B$37:$G$80", "$B$86:$G$100"],
                         orientation="portrait",
                         fit_to_height=1,
                     )
+
+        # アクティブシートを必ず「表示対象シート」に付け替える
+        if first_visible_idx is not None:
+            wb.active = first_visible_idx
 
         wb.save(temp_xlsx)
         wb.close()
@@ -288,6 +299,12 @@ DEFAULT_CONFIG = {
     "license_unit_cost": 15000,
     "server_onprem_cost": 500000,
     "server_cloud_cost": 200000,
+    "agencies": [
+        "東邦薬品株式会社",
+        "フランスベッド株式会社",
+        "株式会社イノメディックス",
+        "株式会社エジックス",
+    ],
 }
 
 def load_config():
@@ -512,6 +529,41 @@ if role == "internal_admin":
             st.session_state["current_page"] = "cost_master"
             st.rerun()
 
+        with st.expander("販売代理店マスタ管理（追加・削除）", expanded=False):
+            agencies_list = config.get("agencies", [])
+
+            # 追加フォーム
+            with st.form("admin_agency_add_form", clear_on_submit=True):
+                new_agency = st.text_input("追加する販売代理店名")
+                submit_add_agency = st.form_submit_button("追加", type="primary")
+
+            if submit_add_agency:
+                clean_name = new_agency.strip()
+                if not clean_name:
+                    st.warning("代理店名を入力してください。")
+                elif clean_name in agencies_list:
+                    st.error("すでに登録されています。")
+                else:
+                    agencies_list.append(clean_name)
+                    config["agencies"] = agencies_list
+                    save_config(config)
+                    st.success(f"「{clean_name}」を追加しました。")
+                    st.rerun()
+
+            st.divider()
+            # 削除フォーム
+            if agencies_list:
+                del_agency = st.selectbox("削除する販売代理店を選択", agencies_list, key="del_agency_select")
+                if st.button("選択した代理店を削除", type="secondary"):
+                    if len(agencies_list) <= 1:
+                        st.warning("最低1社は残す必要があります。")
+                    else:
+                        agencies_list.remove(del_agency)
+                        config["agencies"] = agencies_list
+                        save_config(config)
+                        st.success(f"「{del_agency}」を削除しました。")
+                        st.rerun()
+
         with st.expander("アカウント発行・権限設定", expanded=False):
             with st.form("admin_user_reg_form"):
                 new_name = st.text_input("氏名")
@@ -612,7 +664,8 @@ if role in ["internal_admin", "internal_user"]:
 
             with col_agency:
                 st.subheader("2. 販売代理店情報")
-                agency_name = st.selectbox("販売代理店名", ["東邦薬品株式会社", "フランスベッド株式会社", "株式会社イノメディックス","株式会社エジックス"])
+                agency_options = config.get("agencies", ["株式会社エジックス"])
+                agency_name = st.selectbox("販売代理店名", agency_options)
 
             st.divider()
             st.subheader("3. 法人・施設情報")
@@ -637,14 +690,14 @@ if role in ["internal_admin", "internal_user"]:
                 scheme_type = st.radio(
                     "販売スキーム（機器類の有無）を選択",
                     options=[
-                        "販売代理店経由（機器類あり）",
-                        "病院直販（機器類なし・卸売なし）",
+                        "販売代理店経由（機器類なし）",
+                        "病院直販（機器類あり）",
                     ],
                     horizontal=True,
                     key="scheme_type",
                 )
 
-                is_dealer_scheme = (scheme_type == "販売代理店経由（機器類あり）")
+                is_dealer_scheme = (scheme_type == "販売代理店経由（機器類なし）")
 
                 bed_count = st.number_input("病床数", min_value=1, value=100, step=1)
             with col_cond2:

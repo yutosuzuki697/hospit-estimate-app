@@ -82,11 +82,12 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
         first_visible_idx = None
         for idx, ws in enumerate(wb.worksheets):
             name = ws.title
-            # 選択状態（tabSelected）を一旦すべて解除
             if ws.views and ws.views.sheetView:
                 ws.views.sheetView[0].tabSelected = False
 
             if name not in target_sheet_names:
+                # ★ 不要シートは印刷範囲も消してから非表示にする（2ページ目混入の完全防止）
+                ws.print_area = None
                 ws.sheet_state = "hidden"
             else:
                 ws.sheet_state = "visible"
@@ -100,14 +101,15 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
                 elif name == "試算案（機器類あり）":
                     configure_openpyxl_page_setup(
                         ws,
-                        print_area=["$A$1:$O$69", "$AC$1:$AQ$69"],
+                        print_area=["$A$1:$O$69", "$AC$1:$AQ$101", "$A$80:$O$105"],
                         orientation="portrait",
                         fit_to_height=1,
                     )
                 elif name == "試算案（機器類なし）":
+                    # ★ 実際の表位置（sys初期費 / fa初期費 / fa保守費）に合わせる
                     configure_openpyxl_page_setup(
                         ws,
-                        print_area=["$A$1:$O$69", "$AC$1:$AQ$101", "$A$80:$O$105"],
+                        print_area=["$A$1:$O$42", "$AC$1:$AQ$47", "$A$53:$O$78"],
                         orientation="portrait",
                         fit_to_height=1,
                     )
@@ -133,7 +135,6 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
                         fit_to_height=1,
                     )
 
-        # アクティブシートを必ず「表示対象シート」に付け替える
         if first_visible_idx is not None:
             wb.active = first_visible_idx
 
@@ -803,16 +804,30 @@ if role in ["internal_admin", "internal_user"]:
                                 safe_set_cell(ws_input2, "AJ3", created_date)
 
                             # 3. 値引き設定（機器類あり側のみ）
-                            if "見積書シート案（機器類あり）" in wb.sheetnames:
-                                ws_quote = wb["見積書シート案（機器類あり）"]
-                                if has_discount:
-                                    safe_set_cell(ws_quote, "Q74", 1)
-                                    safe_set_cell(ws_quote, "R74", "率" if discount_type == "割合（%）" else "額")
-                                    safe_set_cell(ws_quote, "S74", discount_value)
-                                else:
-                                    safe_set_cell(ws_quote, "Q74", 0)
-                                    safe_set_cell(ws_quote, "R74", "")
-                                    safe_set_cell(ws_quote, "S74", 0)
+                           # 3. 値引き設定（数式の参照先すべてに書き込み＋合計金額列の数式補完）
+                            disc_flag = 1 if has_discount else 0
+                            disc_mode = ("率" if discount_type == "割合（%）" else "額") if has_discount else ""
+                            disc_val = discount_value if has_discount else 0
+
+                            # 見積書シート案（機器類あり）は '試算案（機器類なし）'!Q74:S74 を参照、
+                            # 見積書シート案（機器類なし）は自シートの Q74:S74 を参照しているため両方へ書き込む
+                            for disc_sheet in ("見積書シート案（機器類なし）", "試算案（機器類なし）", "見積書シート案（機器類あり）"):
+                                if disc_sheet in wb.sheetnames:
+                                    ws_d = wb[disc_sheet]
+                                    safe_set_cell(ws_d, "Q74", disc_flag)
+                                    safe_set_cell(ws_d, "R74", disc_mode)
+                                    safe_set_cell(ws_d, "S74", disc_val)
+
+                            # 見積書シート案（機器類あり / なし）の割引行「合計金額」セルが空欄なら数式を補完
+                            for quote_sheet in ("見積書シート案（機器類あり）", "見積書シート案（機器類なし）"):
+                                if quote_sheet in wb.sheetnames:
+                                    ws_q = wb[quote_sheet]
+                                    if ws_q["L74"].value is None:
+                                        safe_set_cell(ws_q, "L74", '=IF(J74="","",J74*H74)')
+                                    if ws_q["L153"].value is None:
+                                        safe_set_cell(ws_q, "L153", '=IF(J153="","",J153*H153)')
+                                    if ws_q["K202"].value is None:
+                                        safe_set_cell(ws_q, "K202", '=IF(I202="","",I202*G202)')
 
                             ppt_sheet_name = "powerpoint用"
 

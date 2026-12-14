@@ -1,0 +1,19 @@
+{
+  "install_team_size": 3,
+  "install_units_per_day": 50,
+  "worker_daily_wage": 35000,
+  "shipping_unit_cost": 2500,
+  "shipping_base_charge": 50000,
+  "kitting_unit_cost": 8000,
+  "hardware_unit_cost": 45000,
+  "license_unit_cost": 15000,
+  "server_onprem_cost": 500000,
+  "server_cloud_cost": 200000,
+  "agencies": [
+    "東邦薬品株式会社",
+    "フランスベッド株式会社",
+    "株式会社イノメディックス",
+    "株式会社エジックス",
+    "会社A"
+  ]
+}

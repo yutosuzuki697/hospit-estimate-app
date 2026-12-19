@@ -286,6 +286,88 @@ def hide_empty_rows_in_ppt_sheet(
     wb_edit.save(xlsx_path)
     wb_edit.close()
 
+def load_agencies_from_template() -> list[dict]:
+    """template.xlsx の「販売代理店情報シート」から代理店一覧を読み込む"""
+    if not os.path.exists(TEMPLATE_FILE):
+        return []
+    wb = openpyxl.load_workbook(TEMPLATE_FILE, data_only=True)
+    if "販売代理店情報シート" not in wb.sheetnames:
+        wb.close()
+        return []
+    ws = wb["販売代理店情報シート"]
+    agencies = []
+    for r in range(2, ws.max_row + 1):
+        name = ws.cell(r, 2).value  # B列: 販売代理店名
+        if name is not None and str(name).strip() != "":
+            agencies.append({
+                "row": r,
+                "code": ws.cell(r, 1).value or "",
+                "name": str(name).strip(),
+                "dept": ws.cell(r, 3).value or "",
+                "person": ws.cell(r, 4).value or "",
+                "zip": ws.cell(r, 5).value or "",
+                "address": ws.cell(r, 6).value or "",
+                "building": ws.cell(r, 7).value or "",
+                "mobile": ws.cell(r, 8).value or "",
+                "tel": ws.cell(r, 9).value or "",
+                "mail": ws.cell(r, 10).value or "",
+                "ezix_rate": ws.cell(r, 11).value if ws.cell(r, 11).value is not None else 1.0,
+            })
+    wb.close()
+    return agencies
+
+
+def add_agency_to_template(data: dict):
+    """template.xlsx の「販売代理店情報シート」の空いている行に追加して保存・GitHub同期"""
+    wb = openpyxl.load_workbook(TEMPLATE_FILE)
+    ws = wb["販売代理店情報シート"]
+
+    # B列（販売代理店名）が空いている最初の行を探す
+    target_row = 2
+    while ws.cell(target_row, 2).value is not None and str(ws.cell(target_row, 2).value).strip() != "":
+        target_row += 1
+
+    # A列コードは未入力なら頭文字などで自動採番
+    code = data.get("code") or f"A{target_row}"
+    ws.cell(target_row, 1, code)
+    ws.cell(target_row, 2, data["name"])
+    ws.cell(target_row, 3, data["dept"])
+    ws.cell(target_row, 4, data["person"])
+    ws.cell(target_row, 5, data["zip"])
+    ws.cell(target_row, 6, data["address"])
+    ws.cell(target_row, 7, data["building"])
+    ws.cell(target_row, 8, data["mobile"])
+    ws.cell(target_row, 9, data["tel"])
+    ws.cell(target_row, 10, data["mail"])
+    ws.cell(target_row, 11, data["ezix_rate"])
+
+    wb.save(TEMPLATE_FILE)
+    wb.close()
+    sync_file_to_github(TEMPLATE_FILE, f"Add agency to template: {data['name']}")
+
+
+def delete_agency_from_template(agency_name: str) -> bool:
+    """template.xlsx の「販売代理店情報シート」から該当行を削除して保存・GitHub同期"""
+    wb = openpyxl.load_workbook(TEMPLATE_FILE)
+    ws = wb["販売代理店情報シート"]
+
+    target_row = None
+    for r in range(2, ws.max_row + 1):
+        val = ws.cell(r, 2).value
+        if val is not None and str(val).strip() == agency_name:
+            target_row = r
+            break
+
+    if target_row is None:
+        wb.close()
+        return False
+
+    ws.delete_rows(target_row, 1)
+    wb.save(TEMPLATE_FILE)
+    wb.close()
+    sync_file_to_github(TEMPLATE_FILE, f"Delete agency from template: {agency_name}")
+    return True
+
 # ------------------------------------------
 # 0. マスタ設定 & 履歴管理関数
 # ------------------------------------------
@@ -305,6 +387,9 @@ DEFAULT_CONFIG = {
         "フランスベッド株式会社",
         "株式会社イノメディックス",
         "株式会社エジックス",
+    ],
+    "quote_staffs": [
+        {"name": "高山仁惣", "tel": "070-7568-7804", "mail": "takayama@ezix-inc.com"},
     ],
 }
 
@@ -530,39 +615,83 @@ if role == "internal_admin":
             st.session_state["current_page"] = "cost_master"
             st.rerun()
 
-        with st.expander("販売代理店マスタ管理（追加・削除）", expanded=False):
-            agencies_list = config.get("agencies", [])
+        with st.expander("販売代理店マスタ管理（template直接反映）", expanded=False):
+            tpl_agencies = load_agencies_from_template()
 
-            # 追加フォーム
             with st.form("admin_agency_add_form", clear_on_submit=True):
-                new_agency = st.text_input("追加する販売代理店名")
-                submit_add_agency = st.form_submit_button("追加", type="primary")
+                st.caption("【新規追加】")
+                ag_code = st.text_input("販売代理店コード（任意・例：S）")
+                ag_name = st.text_input("販売代理店名（必須）")
+                ag_dept = st.text_input("担当部署")
+                ag_person = st.text_input("担当者")
+                ag_zip = st.text_input("郵便番号（例：100-0001）")
+                ag_addr = st.text_input("住所")
+                ag_bldg = st.text_input("ビル名")
+                ag_mobile = st.text_input("携帯電話")
+                ag_tel = st.text_input("会社電話")
+                ag_mail = st.text_input("Mail")
+                ag_rate = st.number_input("エジックスの割合（例：0.87 / 1.0）", min_value=0.0, max_value=1.0, value=0.90, step=0.01, format="%.2f")
+                submit_add_ag = st.form_submit_button("templateに追加", type="primary")
 
-            if submit_add_agency:
-                clean_name = new_agency.strip()
-                if not clean_name:
-                    st.warning("代理店名を入力してください。")
-                elif clean_name in agencies_list:
-                    st.error("すでに登録されています。")
+            if submit_add_ag:
+                if not ag_name.strip():
+                    st.warning("販売代理店名は必須です。")
+                elif any(a["name"] == ag_name.strip() for a in tpl_agencies):
+                    st.error("同じ名前の代理店がすでに登録されています。")
                 else:
-                    agencies_list.append(clean_name)
-                    config["agencies"] = agencies_list
-                    save_config(config)
-                    st.success(f"「{clean_name}」を追加しました。")
+                    add_agency_to_template({
+                        "code": ag_code.strip(),
+                        "name": ag_name.strip(),
+                        "dept": ag_dept.strip(),
+                        "person": ag_person.strip(),
+                        "zip": ag_zip.strip(),
+                        "address": ag_addr.strip(),
+                        "building": ag_bldg.strip(),
+                        "mobile": ag_mobile.strip(),
+                        "tel": ag_tel.strip(),
+                        "mail": ag_mail.strip(),
+                        "ezix_rate": ag_rate,
+                    })
+                    st.success(f"「{ag_name.strip()}」を template.xlsx に追加しました。")
                     st.rerun()
 
             st.divider()
-            # 削除フォーム
-            if agencies_list:
-                del_agency = st.selectbox("削除する販売代理店を選択", agencies_list, key="del_agency_select")
-                if st.button("選択した代理店を削除", type="secondary"):
-                    if len(agencies_list) <= 1:
+            st.caption("【削除】")
+            if tpl_agencies:
+                del_ag_name = st.selectbox("削除する販売代理店", [a["name"] for a in tpl_agencies], key="del_tpl_ag")
+                if st.button("templateから削除", type="secondary"):
+                    if len(tpl_agencies) <= 1:
                         st.warning("最低1社は残す必要があります。")
+                    elif delete_agency_from_template(del_ag_name):
+                        st.success(f"「{del_ag_name}」を削除しました。")
+                        st.rerun()
+
+        with st.expander("見積書 担当者マスタ（追加・削除）", expanded=False):
+            staffs = config.get("quote_staffs", [])
+            with st.form("admin_staff_add_form", clear_on_submit=True):
+                s_name = st.text_input("担当者名（例：高山仁惣）")
+                s_tel = st.text_input("直通電話（例：070-7568-7804）")
+                s_mail = st.text_input("Mail（例：takayama@ezix-inc.com）")
+                if st.form_submit_button("担当者を追加", type="primary"):
+                    if not s_name.strip():
+                        st.warning("担当者名を入力してください。")
                     else:
-                        agencies_list.remove(del_agency)
-                        config["agencies"] = agencies_list
+                        staffs.append({"name": s_name.strip(), "tel": s_tel.strip(), "mail": s_mail.strip()})
+                        config["quote_staffs"] = staffs
                         save_config(config)
-                        st.success(f"「{del_agency}」を削除しました。")
+                        st.success(f"「{s_name}」を追加しました。")
+                        st.rerun()
+
+            if staffs:
+                staff_names = [s["name"] for s in staffs]
+                del_s = st.selectbox("削除する担当者を選択", staff_names, key="del_staff_select")
+                if st.button("選択した担当者を削除"):
+                    if len(staffs) <= 1:
+                        st.warning("最低1名は残す必要があります。")
+                    else:
+                        config["quote_staffs"] = [s for s in staffs if s["name"] != del_s]
+                        save_config(config)
+                        st.success(f"「{del_s}」を削除しました。")
                         st.rerun()
 
         with st.expander("アカウント発行・権限設定", expanded=False):
@@ -655,17 +784,30 @@ if role in ["internal_admin", "internal_user"]:
         # ------------------------------------------
         # タブ1: 試算・見積作成
         # ------------------------------------------
+        
         with tab_create:
+            draft = st.session_state.get("edit_draft", {})
+            if draft:
+                st.info(f"履歴（{draft.get('project_code', '')} / {draft.get('facility_name', '')}）の条件を読み込み中です。")
+                if st.button("読み込みをクリアして新規作成に戻す"):
+                    st.session_state.pop("edit_draft", None)
+                    st.session_state["corp_auto_address"] = ""
+                    st.session_state["hosp_auto_address"] = ""
+                    st.rerun()
             col_proj, col_agency = st.columns(2)
             with col_proj:
                 st.subheader("1. 案件基本情報")
                 today_str = datetime.now().strftime("%Y%m%d")
                 project_code = st.text_input("案件番号", value=f"EST-{today_str}-01")
                 created_date = st.date_input("作成日", value=datetime.today())
+                staffs = config.get("quote_staffs", [{"name": "高山仁惣", "tel": "070-7568-7804", "mail": "takayama@ezix-inc.com"}])
+                selected_staff_name = st.selectbox("見積書 担当者", [s["name"] for s in staffs])
+                selected_staff = next((s for s in staffs if s["name"] == selected_staff_name), staffs[0])
 
             with col_agency:
                 st.subheader("2. 販売代理店情報")
-                agency_options = config.get("agencies", ["株式会社エジックス"])
+                tpl_agencies = load_agencies_from_template()
+                agency_options = [a["name"] for a in tpl_agencies] if tpl_agencies else ["株式会社エジックス"]
                 agency_name = st.selectbox("販売代理店名", agency_options)
 
             st.divider()
@@ -712,6 +854,17 @@ if role in ["internal_admin", "internal_user"]:
                     step=1.0,
                     format="%.1f",
                 )
+
+            st.markdown("#### 按分表：患者負担料金（日額・円）")
+            p_col1, p_col2, p_col3, p_col4 = st.columns(4)
+            with p_col1:
+                fee_sys_2 = st.number_input("方式②（システムのみ）", min_value=0, value=320, step=10)
+            with p_col2:
+                fee_fa_2 = st.number_input("方式②（床頭台含む）", min_value=0, value=480, step=10)
+            with p_col3:
+                fee_sys_3 = st.number_input("方式③（システムのみ）", min_value=0, value=500, step=10)
+            with p_col4:
+                fee_fa_3 = st.number_input("方式③（床頭台含む）", min_value=0, value=500, step=10)
 
             # --- 値引き設定の入力UI ---
             st.markdown("#### 値引き設定")
@@ -802,6 +955,26 @@ if role in ["internal_admin", "internal_user"]:
                                 safe_set_cell(ws_input2, "F13", agency_name)
                                 safe_set_cell(ws_input2, "AJ2", project_code)
                                 safe_set_cell(ws_input2, "AJ3", created_date)
+
+                        # if submitted: 内の書き込み処理
+                            for quote_sheet in ("見積書シート案（機器類あり）", "見積書シート案（機器類なし）"):
+                                if quote_sheet in wb.sheetnames:
+                                    ws_q = wb[quote_sheet]
+                                    for base_r in (19, 103, 187):
+                                        safe_set_cell(ws_q, f"J{base_r}", selected_staff["name"])
+                                        safe_set_cell(ws_q, f"J{base_r + 1}", selected_staff["tel"])
+                                        safe_set_cell(ws_q, f"J{base_r + 2}", selected_staff["mail"])
+
+                            agreement_rate_decimal = agreement_rate / 100.0
+                            for alloc_sheet in ("按分表シート（機器類あり）", "按分表シート（機器類なし）"):
+                                if alloc_sheet in wb.sheetnames:
+                                    ws_alloc = wb[alloc_sheet]
+                                    safe_set_cell(ws_alloc, "Q3", agreement_rate_decimal)
+                                    safe_set_cell(ws_alloc, "AZ3", agreement_rate_decimal)
+                                    safe_set_cell(ws_alloc, "H27", fee_sys_2)
+                                    safe_set_cell(ws_alloc, "AQ27", fee_fa_2)
+                                    safe_set_cell(ws_alloc, "H33", fee_sys_3)
+                                    safe_set_cell(ws_alloc, "AQ33", fee_fa_3)
 
                             # 3. 値引き設定（機器類あり側のみ）
                            # 3. 値引き設定（数式の参照先すべてに書き込み＋合計金額列の数式補完）
@@ -904,12 +1077,26 @@ if role in ["internal_admin", "internal_user"]:
                             new_record = {
                                 "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                                 "project_code": project_code,
+                                "agency_name": agency_name,
                                 "corp_name": corp_name,
+                                "corp_zip": corp_zip,
+                                "corp_address": corp_address,
                                 "facility_name": facility_name,
+                                "facility_zip": facility_zip,
+                                "facility_address": facility_address,
                                 "bed_count": bed_count,
                                 "scheme_type": scheme_type,
                                 "server_type": server_type,
                                 "contract_years": contract_years,
+                                "agreement_rate": agreement_rate,
+                                "has_discount": has_discount,
+                                "discount_type": discount_type,
+                                "discount_value": discount_value,
+                                "staff_name": selected_staff["name"],
+                                "fee_sys_2": fee_sys_2,
+                                "fee_fa_2": fee_fa_2,
+                                "fee_sys_3": fee_sys_3,
+                                "fee_fa_3": fee_fa_3,
                                 "author": user["user_name"],
                                 "xlsx_file": f"{file_base_name}.xlsx",
                                 "pdf_file": f"{file_base_name}.pdf" if pdf_ok else None,
@@ -1050,6 +1237,12 @@ if role in ["internal_admin", "internal_user"]:
                     selected_opt = st.selectbox("ダウンロードしたい履歴を選択してください", options, key="hist_download_select")
                     selected_idx = options.index(selected_opt)
                     target_rec = filtered_records[selected_idx]
+                    if st.button("この履歴の条件を「試算・見積作成」に読み込む", type="primary"):
+                        st.session_state["edit_draft"] = target_rec
+                        st.session_state["corp_auto_address"] = target_rec.get("corp_address", "")
+                        st.session_state["hosp_auto_address"] = target_rec.get("facility_address", "")
+                        st.success("条件を読み込みました！「試算・見積作成」タブを開いて編集してください。")
+                        st.rerun()
 
                     h_col1, h_col2 = st.columns(2)
                     xlsx_path = os.path.join(HISTORY_DIR, target_rec.get("xlsx_file", ""))

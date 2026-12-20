@@ -826,17 +826,17 @@ if role in ["internal_admin", "internal_user"]:
             with col_proj:
                 st.subheader("1. 案件基本情報")
                 today_str = datetime.now().strftime("%Y%m%d")
-                project_code = st.text_input("案件番号", value=f"EST-{today_str}-01")
+                project_code = st.text_input("案件番号", value=f"EST-{today_str}-01",key="in_project_code")
                 created_date = st.date_input("作成日", value=datetime.today())
                 staffs = config.get("quote_staffs", [{"name": "高山仁惣", "tel": "070-7568-7804", "mail": "takayama@ezix-inc.com"}])
-                selected_staff_name = st.selectbox("見積書 担当者", [s["name"] for s in staffs])
+                selected_staff_name = st.selectbox("見積書 担当者", [s["name"] for s in staffs], key="in_staff_name")
                 selected_staff = next((s for s in staffs if s["name"] == selected_staff_name), staffs[0])
 
             with col_agency:
                 st.subheader("2. 販売代理店情報")
                 tpl_agencies = load_agencies_from_template()
                 agency_options = [a["name"] for a in tpl_agencies] if tpl_agencies else ["株式会社エジックス"]
-                agency_name = st.selectbox("販売代理店名", agency_options)
+                agency_name = st.selectbox("販売代理店名", agency_options,key="in_agency_name")
 
             st.divider()
             st.subheader("3. 法人・施設情報")
@@ -844,13 +844,13 @@ if role in ["internal_admin", "internal_user"]:
             col_corp, col_fac = st.columns(2)
             with col_corp:
                 st.markdown("##### 【法人情報】")
-                corp_name = st.text_input("法人名", placeholder="例：医療法人 〇〇会")
+                corp_name = st.text_input("法人名", placeholder="例：医療法人 〇〇会",key="in_corp_name")
                 corp_zip = st.text_input("法人 郵便番号", placeholder="例：1000001", key="corp_zip_input", on_change=fetch_address_corp)
                 corp_address = st.text_input("法人 住所", value=st.session_state["corp_auto_address"])
 
             with col_fac:
                 st.markdown("##### 【施設情報】")
-                facility_name = st.text_input("施設名", placeholder="例：〇〇病院")
+                facility_name = st.text_input("施設名", placeholder="例：〇〇病院",key="in_facility_name")
                 facility_zip = st.text_input("施設 郵便番号", placeholder="例：1000001", key="hosp_zip_input", on_change=fetch_address_hosp)
                 facility_address = st.text_input("施設 住所", value=st.session_state["hosp_auto_address"])
 
@@ -869,11 +869,11 @@ if role in ["internal_admin", "internal_user"]:
                 )
 
                 is_dealer_scheme = (scheme_type == "販売代理店経由（機器類なし）")
+                bed_count = st.number_input("病床数", min_value=1, value=100, step=1, key="in_bed_count")
 
-                bed_count = st.number_input("病床数", min_value=1, value=100, step=1)
             with col_cond2:
-                server_type = st.selectbox("サーバータイプ", ["オンプレ", "クラウド"])
-                contract_years = st.selectbox("契約期間", ["6年", "7年"])
+                server_type = st.selectbox("サーバータイプ", ["オンプレ", "クラウド"],key="in_server_type")
+                contract_years = st.selectbox("契約期間", ["6年", "7年"],key="in_contract_years")
                 agreement_rate = st.number_input(
                     "稼働率（同意率）（%）",
                     min_value=0.0,
@@ -881,18 +881,19 @@ if role in ["internal_admin", "internal_user"]:
                     value=85.0,
                     step=1.0,
                     format="%.1f",
-                )
+                    key="in_agreement_rate"
+                    )
 
             st.markdown("#### 按分表：患者負担料金（日額・円）")
             p_col1, p_col2, p_col3, p_col4 = st.columns(4)
             with p_col1:
-                fee_sys_2 = st.number_input("方式②（システムのみ）", min_value=0, value=320, step=10)
+                fee_sys_2 = st.number_input("方式②（システムのみ）", min_value=0, value=320, step=10,key="in_fee_sys_2")
             with p_col2:
-                fee_fa_2 = st.number_input("方式②（床頭台含む）", min_value=0, value=480, step=10)
+                fee_fa_2 = st.number_input("方式②（床頭台含む）", min_value=0, value=480, step=10,key="in_fee_fa_2")
             with p_col3:
-                fee_sys_3 = st.number_input("方式③（システムのみ）", min_value=0, value=500, step=10)
+                fee_sys_3 = st.number_input("方式③（システムのみ）", min_value=0, value=500, step=10,key="in_fee_sys_3")
             with p_col4:
-                fee_fa_3 = st.number_input("方式③（床頭台含む）", min_value=0, value=500, step=10)
+                fee_fa_3 = st.number_input("方式③（床頭台含む）", min_value=0, value=500, step=10,key="in_fee_fa_3")
 
             # --- 値引き設定の入力UI ---
             st.markdown("#### 値引き設定")
@@ -1267,9 +1268,42 @@ if role in ["internal_admin", "internal_user"]:
                     target_rec = filtered_records[selected_idx]
                     if st.button("この履歴の条件を「試算・見積作成」に読み込む", type="primary"):
                         st.session_state["edit_draft"] = target_rec
+                        st.session_state["in_project_code"] = target_rec.get("project_code", "")
+                        st.session_state["in_agency_name"] = target_rec.get("agency_name", "")
+                        st.session_state["in_staff_name"] = target_rec.get("staff_name", "")
+                        st.session_state["in_corp_name"] = target_rec.get("corp_name", "")
+                        st.session_state["corp_zip_input"] = target_rec.get("corp_zip", "")
                         st.session_state["corp_auto_address"] = target_rec.get("corp_address", "")
+                        st.session_state["in_facility_name"] = target_rec.get("facility_name", "")
+                        st.session_state["hosp_zip_input"] = target_rec.get("facility_zip", "")
                         st.session_state["hosp_auto_address"] = target_rec.get("facility_address", "")
-                        st.success("条件を読み込みました！「試算・見積作成」タブを開いて編集してください。")
+
+                        if target_rec.get("scheme_type") in ["販売代理店経由（機器類なし）", "病院直販（機器類あり）"]:
+                            st.session_state["scheme_type"] = target_rec["scheme_type"]
+
+                        st.session_state["in_bed_count"] = int(target_rec.get("bed_count", 100))
+                        if target_rec.get("server_type") in ["オンプレ", "クラウド"]:
+                            st.session_state["in_server_type"] = target_rec["server_type"]
+                        if target_rec.get("contract_years") in ["6年", "7年"]:
+                            st.session_state["in_contract_years"] = target_rec["contract_years"]
+
+                        st.session_state["in_agreement_rate"] = float(target_rec.get("agreement_rate", 85.0))
+                        st.session_state["has_discount"] = bool(target_rec.get("has_discount", False))
+
+                        d_type = target_rec.get("discount_type", "割合（%）")
+                        if d_type in ["割合（%）", "金額（円）"]:
+                            st.session_state["discount_type"] = d_type
+                            if d_type == "割合（%）":
+                                st.session_state["discount_rate"] = float(target_rec.get("discount_value", 10.0))
+                            else:
+                                st.session_state["discount_amount"] = int(target_rec.get("discount_value", 50000))
+
+                        st.session_state["in_fee_sys_2"] = int(target_rec.get("fee_sys_2", 320))
+                        st.session_state["in_fee_fa_2"] = int(target_rec.get("fee_fa_2", 480))
+                        st.session_state["in_fee_sys_3"] = int(target_rec.get("fee_sys_3", 500))
+                        st.session_state["in_fee_fa_3"] = int(target_rec.get("fee_fa_3", 500))
+
+                        st.success("全条件を読み込みました！「試算・見積作成」タブを開いて編集してください。")
                         st.rerun()
 
                     h_col1, h_col2 = st.columns(2)

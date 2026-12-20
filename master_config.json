@@ -14,5 +14,17 @@
     "フランスベッド株式会社",
     "株式会社イノメディックス",
     "株式会社エジックス"
+  ],
+  "quote_staffs": [
+    {
+      "name": "高山仁惣",
+      "tel": "070-7568-7804",
+      "mail": "takayama@ezix-inc.com"
+    },
+    {
+      "name": "鈴木悠斗",
+      "tel": "08057141362",
+      "mail": "suzuki@ezix-inc.com"
+    }
   ]
 }

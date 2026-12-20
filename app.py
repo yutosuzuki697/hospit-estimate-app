@@ -14,7 +14,7 @@ import shutil
 import pandas as pd
 from datetime import datetime
 from cost_master import render_cost_master_page
-from github_sync import sync_file_to_github
+from github_sync import sync_file_to_github, fetch_file_from_github
 from openpyxl.cell.cell import MergedCell
 
 st.set_page_config(page_title="HOSPIT Orbit / Navigation", layout="wide")
@@ -1252,28 +1252,28 @@ if role in ["internal_admin", "internal_user"]:
                     pdf_path = os.path.join(HISTORY_DIR, target_rec.get("pdf_file", "")) if target_rec.get("pdf_file") else None
 
                     with h_col1:
-                        if os.path.exists(xlsx_path):
-                            with open(xlsx_path, "rb") as f:
-                                st.download_button(
-                                    label=f"Excel 再ダウンロード ({target_rec.get('project_code')})",
-                                    data=f.read(),
-                                    file_name=f"{target_rec.get('project_code')}_{target_rec.get('facility_name')}.xlsx",
-                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                    key=f"hist_xl_{target_rec.get('project_code')}_{selected_idx}"
-                                )
+                        xl_bytes = fetch_file_from_github(xlsx_path) if target_rec.get("xlsx_file") else None
+                        if xl_bytes:
+                            st.download_button(
+                                label=f"Excel 再ダウンロード ({target_rec.get('project_code')})",
+                                data=xl_bytes,
+                                file_name=f"{target_rec.get('project_code')}_{target_rec.get('facility_name')}.xlsx",
+                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                key=f"hist_xl_{target_rec.get('project_code')}_{selected_idx}"
+                            )
                         else:
                             st.caption("Excelファイルが見つかりません。")
 
                     with h_col2:
-                        if pdf_path and os.path.exists(pdf_path):
-                            with open(pdf_path, "rb") as f:
-                                st.download_button(
-                                    label=f"PDF 再ダウンロード ({target_rec.get('project_code')})",
-                                    data=f.read(),
-                                    file_name=f"{target_rec.get('project_code')}_{target_rec.get('facility_name')}.pdf",
-                                    mime="application/pdf",
-                                    key=f"hist_pdf_{target_rec.get('project_code')}_{selected_idx}"
-                                )
+                        pdf_bytes_hist = fetch_file_from_github(pdf_path) if pdf_path else None
+                        if pdf_bytes_hist:
+                            st.download_button(
+                                label=f"PDF 再ダウンロード ({target_rec.get('project_code')})",
+                                data=pdf_bytes_hist,
+                                file_name=f"{target_rec.get('project_code')}_{target_rec.get('facility_name')}.pdf",
+                                mime="application/pdf",
+                                key=f"hist_pdf_{target_rec.get('project_code')}_{selected_idx}"
+                            )
                         else:
                             st.caption("PDFファイルはありません。")
 

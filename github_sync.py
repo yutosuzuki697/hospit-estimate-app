@@ -2,6 +2,7 @@ import base64
 import json
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 import streamlit as st
 
@@ -44,7 +45,9 @@ def sync_file_to_github(local_path: str, commit_message: str | None = None) -> b
     token, repo, branch = cfg
     # Windowsのバックスラッシュ（\）をGitHub用のスラッシュ（/）に統一
     repo_path = local_path.replace("\\", "/").lstrip("./")
-    api_url = f"https://api.github.com/repos/{repo}/contents/{repo_path}"
+    # ★ 日本語ファイル名をURLエンコードして ascii エラーを防ぐ
+    encoded_path = urllib.parse.quote(repo_path, safe="/")
+    api_url = f"https://api.github.com/repos/{repo}/contents/{encoded_path}"
 
     headers = {
         "Authorization": f"Bearer {token}",
@@ -55,7 +58,7 @@ def sync_file_to_github(local_path: str, commit_message: str | None = None) -> b
 
     # 1. 既存ファイルの SHA（更新時に必須のハッシュ値）を取得
     sha = None
-    get_url = f"{api_url}?ref={branch}"
+    get_url = f"{api_url}?ref={urllib.parse.quote(branch)}"
     req_get = urllib.request.Request(get_url, headers=headers, method="GET")
     try:
         with urllib.request.urlopen(req_get, timeout=15) as res:
@@ -99,3 +102,35 @@ def sync_file_to_github(local_path: str, commit_message: str | None = None) -> b
     except Exception as e:
         st.warning(f"GitHubへの保存同期に失敗しました ({repo_path}): {e}")
         return False
+
+
+def fetch_file_from_github(local_path: str) -> bytes | None:
+    """
+    ローカルにファイルが無い場合、GitHub リポジトリから該当ファイルのバイナリを取得する。
+    """
+    if os.path.exists(local_path):
+        with open(local_path, "rb") as f:
+            return f.read()
+
+    cfg = _get_github_config()
+    if cfg is None:
+        return None
+
+    token, repo, branch = cfg
+    repo_path = local_path.replace("\\", "/").lstrip("./")
+    encoded_path = urllib.parse.quote(repo_path, safe="/")
+    api_url = f"https://api.github.com/repos/{repo}/contents/{encoded_path}?ref={urllib.parse.quote(branch)}"
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github.raw+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "HOSPIT-Orbit-Sync",
+    }
+
+    req = urllib.request.Request(api_url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as res:
+            return res.read()
+    except Exception:
+        return None

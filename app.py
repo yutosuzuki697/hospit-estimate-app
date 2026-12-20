@@ -323,12 +323,10 @@ def add_agency_to_template(data: dict):
     wb = openpyxl.load_workbook(TEMPLATE_FILE)
     ws = wb["販売代理店情報シート"]
 
-    # B列（販売代理店名）が空いている最初の行を探す
     target_row = 2
     while ws.cell(target_row, 2).value is not None and str(ws.cell(target_row, 2).value).strip() != "":
         target_row += 1
 
-    # A列コードは未入力なら頭文字などで自動採番
     code = data.get("code") or f"A{target_row}"
     ws.cell(target_row, 1, code)
     ws.cell(target_row, 2, data["name"])
@@ -342,9 +340,13 @@ def add_agency_to_template(data: dict):
     ws.cell(target_row, 10, data["mail"])
     ws.cell(target_row, 11, data["ezix_rate"])
 
-    wb.save(TEMPLATE_FILE)
+    # ★ 一時ファイルに保存してから安全に差し替える
+    tmp_path = TEMPLATE_FILE + ".tmp"
+    wb.save(tmp_path)
     wb.close()
-    load_agencies_from_template.clear()  
+    os.replace(tmp_path, TEMPLATE_FILE)
+
+    load_agencies_from_template.clear()
     sync_file_to_github(TEMPLATE_FILE, f"Add agency to template: {data['name']}")
 
 
@@ -365,8 +367,13 @@ def delete_agency_from_template(agency_name: str) -> bool:
         return False
 
     ws.delete_rows(target_row, 1)
-    wb.save(TEMPLATE_FILE)
+
+    # ★ 一時ファイルに保存してから安全に差し替える
+    tmp_path = TEMPLATE_FILE + ".tmp"
+    wb.save(tmp_path)
     wb.close()
+    os.replace(tmp_path, TEMPLATE_FILE)
+
     load_agencies_from_template.clear()
     sync_file_to_github(TEMPLATE_FILE, f"Delete agency from template: {agency_name}")
     return True

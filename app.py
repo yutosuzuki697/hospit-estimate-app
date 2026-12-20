@@ -286,32 +286,33 @@ def hide_empty_rows_in_ppt_sheet(
     wb_edit.save(xlsx_path)
     wb_edit.close()
 
+@st.cache_data
 def load_agencies_from_template() -> list[dict]:
-    """template.xlsx の「販売代理店情報シート」から代理店一覧を読み込む"""
+    """template.xlsx の「販売代理店情報シート」から代理店一覧を読み込む（キャッシュ対応）"""
     if not os.path.exists(TEMPLATE_FILE):
         return []
-    wb = openpyxl.load_workbook(TEMPLATE_FILE, data_only=True)
+    wb = openpyxl.load_workbook(TEMPLATE_FILE, read_only=True, data_only=True)
     if "販売代理店情報シート" not in wb.sheetnames:
         wb.close()
         return []
     ws = wb["販売代理店情報シート"]
     agencies = []
-    for r in range(2, ws.max_row + 1):
-        name = ws.cell(r, 2).value  # B列: 販売代理店名
+    for r_idx, row in enumerate(ws.iter_rows(min_row=2, max_col=11, values_only=True), start=2):
+        name = row[1]  # B列: 販売代理店名
         if name is not None and str(name).strip() != "":
             agencies.append({
-                "row": r,
-                "code": ws.cell(r, 1).value or "",
+                "row": r_idx,
+                "code": row[0] or "",
                 "name": str(name).strip(),
-                "dept": ws.cell(r, 3).value or "",
-                "person": ws.cell(r, 4).value or "",
-                "zip": ws.cell(r, 5).value or "",
-                "address": ws.cell(r, 6).value or "",
-                "building": ws.cell(r, 7).value or "",
-                "mobile": ws.cell(r, 8).value or "",
-                "tel": ws.cell(r, 9).value or "",
-                "mail": ws.cell(r, 10).value or "",
-                "ezix_rate": ws.cell(r, 11).value if ws.cell(r, 11).value is not None else 1.0,
+                "dept": row[2] or "",
+                "person": row[3] or "",
+                "zip": row[4] or "",
+                "address": row[5] or "",
+                "building": row[6] or "",
+                "mobile": row[7] or "",
+                "tel": row[8] or "",
+                "mail": row[9] or "",
+                "ezix_rate": row[10] if row[10] is not None else 1.0,
             })
     wb.close()
     return agencies
@@ -343,6 +344,7 @@ def add_agency_to_template(data: dict):
 
     wb.save(TEMPLATE_FILE)
     wb.close()
+    load_agencies_from_template.clear()  
     sync_file_to_github(TEMPLATE_FILE, f"Add agency to template: {data['name']}")
 
 
@@ -365,6 +367,7 @@ def delete_agency_from_template(agency_name: str) -> bool:
     ws.delete_rows(target_row, 1)
     wb.save(TEMPLATE_FILE)
     wb.close()
+    load_agencies_from_template.clear()
     sync_file_to_github(TEMPLATE_FILE, f"Delete agency from template: {agency_name}")
     return True
 
@@ -490,7 +493,7 @@ def load_users() -> dict:
         return default_users
 
     updated = False
-    if "admin@ezix.co.jp" in users:
+    if "admin@ezix.co.jp" in users and users["admin@ezix.co.jp"].get("role") != "internal_admin":
         users["admin@ezix.co.jp"]["role"] = "internal_admin"
         updated = True
     for k, v in default_users.items():

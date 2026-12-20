@@ -628,7 +628,8 @@ if role == "internal_admin":
         with st.expander("販売代理店マスタ管理（template直接反映）", expanded=False):
             tpl_agencies = load_agencies_from_template()
 
-            with st.form("admin_agency_add_form", clear_on_submit=True):
+            # ★ enter_to_submit=False で Enterキーによる勝手な送信を防ぐ（ボタン押下のみで確定）
+            with st.form("admin_agency_add_form", clear_on_submit=True, enter_to_submit=False):
                 st.caption("【新規追加】")
                 ag_code = st.text_input("販売代理店コード（任意・例：S）")
                 ag_name = st.text_input("販売代理店名（必須）")
@@ -669,12 +670,29 @@ if role == "internal_admin":
             st.caption("【削除】")
             if tpl_agencies:
                 del_ag_name = st.selectbox("削除する販売代理店", [a["name"] for a in tpl_agencies], key="del_tpl_ag")
+
+                # ★ 2段階確認：1回目のボタンで確認状態にする
                 if st.button("templateから削除", type="secondary"):
                     if len(tpl_agencies) <= 1:
                         st.warning("最低1社は残す必要があります。")
-                    elif delete_agency_from_template(del_ag_name):
-                        st.success(f"「{del_ag_name}」を削除しました。")
-                        st.rerun()
+                    else:
+                        st.session_state["confirm_del_agency"] = del_ag_name
+
+                # ★ 確認状態になっているときだけ「本当に削除していいですか？」を表示
+                target_del = st.session_state.get("confirm_del_agency")
+                if target_del:
+                    st.warning(f"「{target_del}」を本当に削除してもよろしいですか？")
+                    c_del1, c_del2 = st.columns(2)
+                    with c_del1:
+                        if st.button("はい、削除する", type="primary", use_container_width=True):
+                            st.session_state.pop("confirm_del_agency", None)
+                            if delete_agency_from_template(target_del):
+                                st.success(f"「{target_del}」を削除しました。")
+                                st.rerun()
+                    with c_del2:
+                        if st.button("キャンセル", use_container_width=True):
+                            st.session_state.pop("confirm_del_agency", None)
+                            st.rerun()
 
         with st.expander("見積書 担当者マスタ（追加・削除）", expanded=False):
             staffs = config.get("quote_staffs", [])

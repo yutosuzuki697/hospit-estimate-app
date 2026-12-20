@@ -807,6 +807,51 @@ if role in ["internal_admin", "internal_user"]:
             st.rerun()
         
         st.title("試算書管理")
+        # ★ 履歴からの読み込み予約があれば、タブ（入力欄）を描画する前に session_state へ反映する
+        if "pending_edit_draft" in st.session_state:
+            rec = st.session_state.pop("pending_edit_draft")
+            st.session_state["edit_draft"] = rec
+            st.session_state["in_project_code"] = rec.get("project_code", "")
+
+            if rec.get("agency_name"):
+                st.session_state["in_agency_name"] = rec["agency_name"]
+            if rec.get("staff_name"):
+                st.session_state["in_staff_name"] = rec["staff_name"]
+
+            st.session_state["in_corp_name"] = rec.get("corp_name", "")
+            st.session_state["corp_zip_input"] = rec.get("corp_zip", "")
+            st.session_state["corp_auto_address"] = rec.get("corp_address", "")
+            st.session_state["in_facility_name"] = rec.get("facility_name", "")
+            st.session_state["hosp_zip_input"] = rec.get("facility_zip", "")
+            st.session_state["hosp_auto_address"] = rec.get("facility_address", "")
+
+            if rec.get("scheme_type") in ["販売代理店経由（機器類なし）", "病院直販（機器類あり）"]:
+                st.session_state["scheme_type"] = rec["scheme_type"]
+
+            st.session_state["in_bed_count"] = int(rec.get("bed_count", 100))
+            if rec.get("server_type") in ["オンプレ", "クラウド"]:
+                st.session_state["in_server_type"] = rec["server_type"]
+            if rec.get("contract_years") in ["6年", "7年"]:
+                st.session_state["in_contract_years"] = rec["contract_years"]
+
+            st.session_state["in_agreement_rate"] = float(rec.get("agreement_rate", 85.0))
+            st.session_state["has_discount"] = bool(rec.get("has_discount", False))
+
+            d_type = rec.get("discount_type", "割合（%）")
+            if d_type in ["割合（%）", "金額（円）"]:
+                st.session_state["discount_type"] = d_type
+                if d_type == "割合（%）":
+                    st.session_state["discount_rate"] = float(rec.get("discount_value", 10.0))
+                else:
+                    st.session_state["discount_amount"] = int(rec.get("discount_value", 50000))
+
+            st.session_state["in_fee_sys_2"] = int(rec.get("fee_sys_2", 320))
+            st.session_state["in_fee_fa_2"] = int(rec.get("fee_fa_2", 480))
+            st.session_state["in_fee_sys_3"] = int(rec.get("fee_sys_3", 500))
+            st.session_state["in_fee_fa_3"] = int(rec.get("fee_fa_3", 500))
+
+            st.toast("履歴の条件を読み込みました！「試算・見積作成」タブを開いて編集してください。")
+
         tab_create, tab_history = st.tabs(["試算・見積作成", "過去の試算・提出履歴"])
         
         # ------------------------------------------
@@ -1267,6 +1312,9 @@ if role in ["internal_admin", "internal_user"]:
                     selected_idx = options.index(selected_opt)
                     target_rec = filtered_records[selected_idx]
                     if st.button("この履歴の条件を「試算・見積作成」に読み込む", type="primary"):
+                        st.session_state["pending_edit_draft"] = target_rec
+                        st.rerun()
+
                         st.session_state["edit_draft"] = target_rec
                         st.session_state["in_project_code"] = target_rec.get("project_code", "")
                         st.session_state["in_agency_name"] = target_rec.get("agency_name", "")

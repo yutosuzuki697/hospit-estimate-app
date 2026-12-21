@@ -115,7 +115,9 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
                         fit_to_height=1,
                     )
                 elif name == "試算案（機器類あり）":
-                    ws.print_title_rows = None  # ★ 3ページ目に sys初期費試算 が重複するのを防ぐ
+                    ws.print_title_rows = None
+                    ws.print_title_cols = None
+                    ws.defined_names.pop("_xlnm.Print_Titles", None)  # ★この1行を追加
                     configure_openpyxl_page_setup(
                         ws,
                         print_area=["$A$1:$O$69", "$AC$1:$AQ$101", "$A$80:$O$105"],
@@ -123,7 +125,9 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
                         fit_to_height=1,
                     )
                 elif name == "試算案（機器類なし）":
-                    ws.print_title_rows = None  # ★ 3ページ目に sys初期費試算 が重複するのを防ぐ
+                    ws.print_title_rows = None
+                    ws.print_title_cols = None
+                    ws.defined_names.pop("_xlnm.Print_Titles", None)  # ★この1行を追加
                     configure_openpyxl_page_setup(
                         ws,
                         print_area=["$A$1:$O$42", "$AC$1:$AQ$47", "$A$53:$O$78"],

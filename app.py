@@ -103,14 +103,14 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
                 if name == "要件確定シート（機器類あり）":
                     configure_openpyxl_page_setup(
                         ws,
-                        print_area=["$A$1:$AM$125"],
+                        print_area=["$A$1:$AN$76", "$A$79:$AN$125"],  # ★ 1・2ページ目を綺麗に分割＋右枠線の見切れ防止
                         orientation="portrait",
-                        fit_to_height=2,  # 縦125行なので2ページに収める（1ページだと潰れる）
+                        fit_to_height=1,
                     )
                 elif name == "要件確定シート（機器類なし）":
                     configure_openpyxl_page_setup(
                         ws,
-                        print_area=["$A$1:$AM$65"],
+                        print_area=["$A$1:$AN$65"],
                         orientation="portrait",
                         fit_to_height=1,
                     )
@@ -1441,12 +1441,23 @@ if role in ["internal_admin", "internal_user"]:
                             for req_name in ("要件確定シート（機器類あり）", "要件確定シート（機器類なし）"):
                                 if req_name in wb.sheetnames:
                                     ws_r = wb[req_name]
-                                    # 作成日の表示形式を yyyy/mm/dd に統一（英語表示で見切れるのを防止）
                                     ws_r["AJ3"].number_format = "yyyy/mm/dd"
                                     for r in range(19, 130):
-                                        v = ws_r.cell(r, 17).value  # Q列
-                                        if isinstance(v, str) and "\n" in v:
-                                            ws_r.cell(r, 17).value = v.replace("\r\n", " ").replace("\n", " ")
+                                        # Q列（仕様）：改行を除去＋縮小表示で見切れ防止
+                                        q_cell = ws_r.cell(r, 17)
+                                        if isinstance(q_cell.value, str) and "\n" in q_cell.value:
+                                            q_cell.value = q_cell.value.replace("\r\n", " ").replace("\n", " ")
+                                        if q_cell.value is not None:
+                                            al_q = copy(q_cell.alignment) if q_cell.alignment else Alignment()
+                                            al_q.wrap_text = False
+                                            al_q.shrink_to_fit = True
+                                            q_cell.alignment = al_q
+
+                                        # ★ AJ列（数量）：全行を右揃えに統一（94/98/100/102行目の中央揃えを解消）
+                                        aj_cell = ws_r.cell(r, 36)
+                                        al_aj = copy(aj_cell.alignment) if aj_cell.alignment else Alignment()
+                                        al_aj.horizontal = "right"
+                                        aj_cell.alignment = al_aj
 
                             status.write("2/3 Excelファイルを生成中...")
                             wb.save(output_xlsx_path)

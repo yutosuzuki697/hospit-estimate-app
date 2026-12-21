@@ -16,6 +16,8 @@ from datetime import datetime
 from cost_master import render_cost_master_page
 from github_sync import sync_file_to_github, fetch_file_from_github
 from openpyxl.cell.cell import MergedCell
+import zipfile
+import xml.etree.ElementTree as ET
 
 st.set_page_config(page_title="HOSPIT Orbit / Navigation", layout="wide")
 
@@ -377,6 +379,118 @@ def delete_agency_from_template(agency_name: str) -> bool:
     load_agencies_from_template.clear()
     sync_file_to_github(TEMPLATE_FILE, f"Delete agency from template: {agency_name}")
     return True
+
+@st.cache_data
+def load_requirement_items_from_template(template_path: str, sheet_name: str) -> list[dict]:
+    """
+    template.xlsx の要件確定シートから、入力規則（原価一覧表の選択肢）が設定された
+    各項目・区分・仕様選択肢・デフォルト数量を自動取得する
+    """
+    if not os.path.exists(template_path):
+        return []
+
+    ns = {
+        "s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+        "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "x14": "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main",
+        "xm": "http://schemas.microsoft.com/office/excel/2006/main",
+    }
+    with zipfile.ZipFile(template_path) as z:
+        ss = []
+        if "xl/sharedStrings.xml" in z.namelist():
+            root = ET.fromstring(z.read("xl/sharedStrings.xml"))
+            for si in root.findall("s:si", ns):
+                texts = []
+                for child in si:
+                    tag = child.tag.split("}")[-1]
+                    if tag == "t":
+                        texts.append(child.text or "")
+                    elif tag == "r":
+                        t_el = child.find("s:t", ns)
+                        if t_el is not None:
+                            texts.append(t_el.text or "")
+                ss.append("".join(texts))
+
+        wb_root = ET.fromstring(z.read("xl/workbook.xml"))
+        rels_root = ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
+        rels = {rel.attrib["Id"]: rel.attrib["Target"] for rel in rels_root}
+        sheets = {}
+        for sh in wb_root.findall(".//s:sheet", ns):
+            name = sh.attrib["name"]
+            rid = sh.attrib["{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"]
+            sheets[name] = "xl/" + rels[rid].lstrip("/")
+
+        if sheet_name not in sheets or "原価一覧表" not in sheets:
+            return []
+
+        def parse_cells(xml_bytes):
+            sroot = ET.fromstring(xml_bytes)
+            cells = {}
+            for row in sroot.findall(".//s:sheetData/s:row", ns):
+                for c in row.findall("s:c", ns):
+                    ref = c.attrib["r"]
+                    t = c.attrib.get("t")
+                    f_el = c.find("s:f", ns)
+                    v_el = c.find("s:v", ns)
+                    val = ss[int(v_el.text)] if (t == "s" and v_el is not None) else (v_el.text if v_el is not None else None)
+                    cells[ref] = (val, f_el.text if f_el is not None else None)
+            return sroot, cells
+
+        _, cost_cells = parse_cells(z.read(sheets["原価一覧表"]))
+        sroot, req_cells = parse_cells(z.read(sheets[sheet_name]))
+
+        # Q列に設定された入力規則（原価一覧表の参照範囲）を抽出
+        dv_map = {}
+        for dv in sroot.findall(".//x14:dataValidations/x14:dataValidation", ns):
+            sqref_el = dv.find("xm:sqref", ns)
+            f1_el = dv.find("x14:formula1/xm:f", ns)
+            if sqref_el is None or f1_el is None or not f1_el.text:
+                continue
+            m_rng = re.match(r"^'?原価一覧表'?!\$?([A-Z]+)\$?(\d+):\$?([A-Z]+)\$?(\d+)$", f1_el.text)
+            if not m_rng:
+                continue
+            col_c, r_start, r_end = m_rng.group(1), int(m_rng.group(2)), int(m_rng.group(4))
+            opts = []
+            for rr in range(r_start, r_end + 1):
+                v, _ = cost_cells.get(f"{col_c}{rr}", (None, None))
+                if v is not None and str(v).strip() != "":
+                    opts.append(str(v))
+            if not opts:
+                continue
+
+            for token in sqref_el.text.split():
+                m_q = re.match(r"^Q(\d+)(?::[A-Z]+(\d+))?$", token)
+                if m_q:
+                    rs = int(m_q.group(1))
+                    re_ = int(m_q.group(2)) if m_q.group(2) else rs
+                    for rr in range(rs, re_ + 1):
+                        dv_map[rr] = opts
+
+        items = []
+        current_category = "その他"
+        for r in range(19, 130):
+            c_val, _ = req_cells.get(f"C{r}", (None, None))
+            if c_val:
+                current_category = str(c_val).strip()
+            if r not in dv_map:
+                continue
+            e_val, _ = req_cells.get(f"E{r}", (None, None))
+            q_val, _ = req_cells.get(f"Q{r}", (None, None))
+            aj_val, aj_f = req_cells.get(f"AJ{r}", (None, None))
+            item_name = str(e_val).strip() if e_val else ""
+            default_spec = str(q_val) if q_val else ""
+            if not item_name and not default_spec:
+                continue
+            items.append({
+                "row": r,
+                "category": current_category,
+                "name": item_name or f"項目(行{r})",
+                "default_spec": default_spec,
+                "options": dv_map[r],
+                "default_qty": aj_val,
+                "is_formula_qty": aj_f is not None,
+            })
+        return items
 
 # ------------------------------------------
 # 0. マスタ設定 & 履歴管理関数
@@ -975,6 +1089,81 @@ if role in ["internal_admin", "internal_user"]:
                             key="discount_amount",
                         )
 
+            # --- 各項目（仕様・個数）のカスタマイズUI ---
+            st.markdown("#### 各項目・個数の詳細設定")
+            customize_items = st.checkbox("各項目の仕様・個数を個別に変更する", value=False, key="customize_items")
+
+            custom_item_overrides = {}  # {row_num: {"spec": ..., "qty": ...}}
+            active_req_sheet = "要件確定シート（機器類なし）" if is_dealer_scheme else "要件確定シート（機器類あり）"
+
+            if customize_items:
+                req_items = load_requirement_items_from_template(TEMPLATE_FILE, active_req_sheet)
+                st.caption("※「自動（数式）」の項目は空欄のままにすると病床数などから自動計算されます。数値を入力するとその個数で上書きされます。")
+
+                # 区分ごとにグループ化して折りたたみ表示
+                categories = []
+                for it in req_items:
+                    if it["category"] not in categories:
+                        categories.append(it["category"])
+
+                for cat in categories:
+                    cat_items = [it for it in req_items if it["category"] == cat]
+                    with st.expander(f"【{cat}】（{len(cat_items)}項目）", expanded=False):
+                        for it in cat_items:
+                            r = it["row"]
+                            opts = ["（使用しない・空欄）"] + it["options"]
+                            # デフォルト仕様が選択肢にあれば初期選択にする
+                            if it["default_spec"] in opts:
+                                def_idx = opts.index(it["default_spec"])
+                            elif it["default_spec"] != "":
+                                opts.append(it["default_spec"])
+                                def_idx = opts.index(it["default_spec"])
+                            else:
+                                def_idx = 0
+
+                            c_name, c_spec, c_qty = st.columns([2.2, 4.3, 1.5])
+                            with c_name:
+                                st.markdown(f"**{it['name']}**")
+                            with c_spec:
+                                sel_spec = st.selectbox(
+                                    f"仕様_{r}",
+                                    options=opts,
+                                    index=def_idx,
+                                    label_visibility="collapsed",
+                                    key=f"item_spec_{active_req_sheet}_{r}",
+                                )
+                            with c_qty:
+                                if it["is_formula_qty"]:
+                                    qty_str = st.text_input(
+                                        f"個数_{r}",
+                                        value="",
+                                        placeholder="自動(数式)",
+                                        label_visibility="collapsed",
+                                        key=f"item_qty_{active_req_sheet}_{r}",
+                                    ).strip()
+                                    qty_val = int(qty_str) if qty_str.isdigit() else None
+                                else:
+                                    try:
+                                        def_q = int(float(it["default_qty"])) if it["default_qty"] not in (None, "") else 0
+                                    except ValueError:
+                                        def_q = 0
+                                    qty_val = st.number_input(
+                                        f"個数_{r}",
+                                        min_value=0,
+                                        value=def_q,
+                                        step=1,
+                                        label_visibility="collapsed",
+                                        key=f"item_qty_{active_req_sheet}_{r}",
+                                    )
+
+                            spec_to_write = "" if sel_spec == "（使用しない・空欄）" else sel_spec
+                            custom_item_overrides[r] = {
+                                "spec": spec_to_write,
+                                "spec_changed": (spec_to_write != it["default_spec"]),
+                                "qty": qty_val,
+                                "is_formula_qty": it["is_formula_qty"],
+                            }
+
             # ------------------------------------------
             # 試算実行 & ファイル出力
             # ------------------------------------------
@@ -1029,6 +1218,19 @@ if role in ["internal_admin", "internal_user"]:
                                 safe_set_cell(ws_input2, "F13", agency_name)
                                 safe_set_cell(ws_input2, "AJ2", project_code)
                                 safe_set_cell(ws_input2, "AJ3", created_date)
+
+                            # 2.5. 各項目（仕様・個数）のカスタマイズ反映
+                            if customize_items and active_req_sheet in wb.sheetnames:
+                                ws_custom = wb[active_req_sheet]
+                                for r_num, ov in custom_item_overrides.items():
+                                    if ov["spec_changed"]:
+                                        safe_set_cell(ws_custom, f"Q{r_num}", ov["spec"])
+                                    # 数式セルはユーザーが数値を入力したときだけ上書き（空欄なら数式を維持）
+                                    if ov["is_formula_qty"]:
+                                        if ov["qty"] is not None:
+                                            safe_set_cell(ws_custom, f"AJ{r_num}", ov["qty"])
+                                    else:
+                                        safe_set_cell(ws_custom, f"AJ{r_num}", ov["qty"])
 
                         # if submitted: 内の書き込み処理
                             for quote_sheet in ("見積書シート案（機器類あり）", "見積書シート案（機器類なし）"):

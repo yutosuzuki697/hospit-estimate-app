@@ -18,6 +18,8 @@ from github_sync import sync_file_to_github, fetch_file_from_github
 from openpyxl.cell.cell import MergedCell
 import zipfile
 import xml.etree.ElementTree as ET
+from copy import copy
+from openpyxl.styles import Alignment
 
 st.set_page_config(page_title="HOSPIT Orbit / Navigation", layout="wide")
 
@@ -504,6 +506,52 @@ def load_requirement_items_from_template(template_path: str, sheet_name: str) ->
             })
         return items
 
+def polish_quote_sheet_layout(ws_q):
+    """
+    見積書シート案（機器類あり / なし）の見切れ防止と、
+    保守費（3枚目）の割引数式ズレを自動補正する
+    """
+    # 1. 見切れやすい列の幅を少し広げる（LibreOfficeのフォント幅対策）
+    col_adjustments = {
+        "B": 16.5,  # 項目（左）
+        "C": 24.0,  # 項目（右）
+        "D": 35.0,  # 型式
+        "J": 12.0,  # 単価（左）
+        "K": 14.5,  # 単価（右）
+        "L": 18.5,  # 合計金額
+        "N": 18.0,  # 卸単価
+        "O": 20.0,  # 卸合計金額
+    }
+    for col_letter, min_width in col_adjustments.items():
+        current = ws_q.column_dimensions[col_letter].width or 0
+        if current < min_width:
+            ws_q.column_dimensions[col_letter].width = min_width
+
+    # 2. ヘッダー・明細行（1〜215行、B〜P列）に「縮小して全体を表示」を一括適用
+    #    ※折り返し（wrap_text）がONだと縮小が効かないため、明細行は wrap_text=False にする
+    target_row_ranges = [
+        range(1, 25),     # 1枚目ヘッダー・担当者欄・作成日
+        range(26, 76),    # 1枚目明細〜総合計
+        range(86, 109),   # 2枚目ヘッダー・担当者欄・作成日
+        range(110, 155),  # 2枚目明細〜総合計
+        range(172, 193),  # 3枚目ヘッダー・担当者欄・作成日
+        range(194, 204),  # 3枚目明細〜総合計
+    ]
+    for r_range in target_row_ranges:
+        for r in r_range:
+            for c in range(2, 17):  # B〜P列
+                cell = ws_q.cell(r, c)
+                if cell.value is None:
+                    continue
+                al = copy(cell.alignment) if cell.alignment else Alignment()
+                al.wrap_text = False
+                al.shrink_to_fit = True
+                cell.alignment = al
+
+    # 3. 3枚目（保守費）の割引セル I202 が2枚目の初期費合計(L105:L152)を参照しているバグを補正
+    i202_val = ws_q["I202"].value
+    if isinstance(i202_val, str) and "SUM(L105:L152)" in i202_val:
+        ws_q["I202"].value = i202_val.replace("SUM(L105:L152)", "SUM(K194:K201)")
 # ------------------------------------------
 # 0. マスタ設定 & 履歴管理関数
 # ------------------------------------------
@@ -1255,6 +1303,7 @@ if role in ["internal_admin", "internal_user"]:
                                         safe_set_cell(ws_q, f"J{base_r}", selected_staff["name"])
                                         safe_set_cell(ws_q, f"J{base_r + 1}", selected_staff["tel"])
                                         safe_set_cell(ws_q, f"J{base_r + 2}", selected_staff["mail"])
+                                    polish_quote_sheet_layout(ws_q)
 
                             agreement_rate_decimal = agreement_rate / 100.0
                             for alloc_sheet in ("按分表シート（機器類あり）", "按分表シート（機器類なし）"):

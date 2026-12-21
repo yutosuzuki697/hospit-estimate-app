@@ -1429,6 +1429,25 @@ if role in ["internal_admin", "internal_user"]:
                             output_xlsx_path = os.path.join(HISTORY_DIR, f"{file_base_name}.xlsx")
                             output_pdf_path = os.path.join(HISTORY_DIR, f"{file_base_name}.pdf")
 
+                            # ★ LibreOfficeのMATCH関数が改行(\n)で #N/A になるバグを防止
+                            # 原価一覧表(F列)と要件確定シート(Q列)の改行を半角スペースに統一
+                            if "原価一覧表" in wb.sheetnames:
+                                ws_cost_fix = wb["原価一覧表"]
+                                for r in range(3, 294):
+                                    v = ws_cost_fix.cell(r, 6).value  # F列
+                                    if isinstance(v, str) and "\n" in v:
+                                        ws_cost_fix.cell(r, 6).value = v.replace("\r\n", " ").replace("\n", " ")
+
+                            for req_name in ("要件確定シート（機器類あり）", "要件確定シート（機器類なし）"):
+                                if req_name in wb.sheetnames:
+                                    ws_r = wb[req_name]
+                                    # 作成日の表示形式を yyyy/mm/dd に統一（英語表示で見切れるのを防止）
+                                    ws_r["AJ3"].number_format = "yyyy/mm/dd"
+                                    for r in range(19, 130):
+                                        v = ws_r.cell(r, 17).value  # Q列
+                                        if isinstance(v, str) and "\n" in v:
+                                            ws_r.cell(r, 17).value = v.replace("\r\n", " ").replace("\n", " ")
+
                             status.write("2/3 Excelファイルを生成中...")
                             wb.save(output_xlsx_path)
                             wb.close()

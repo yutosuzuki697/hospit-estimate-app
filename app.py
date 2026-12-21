@@ -98,8 +98,20 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
                     if ws.views and ws.views.sheetView:
                         ws.views.sheetView[0].tabSelected = True
 
-                if name in ("要件確定シート（機器類あり）", "要件確定シート（機器類なし）"):
-                    configure_openpyxl_page_setup(ws, print_area=None, orientation="portrait", fit_to_height=1)
+                if name == "要件確定シート（機器類あり）":
+                    configure_openpyxl_page_setup(
+                        ws,
+                        print_area=["$A$1:$AM$125"],
+                        orientation="portrait",
+                        fit_to_height=2,  # 縦125行なので2ページに収める（1ページだと潰れる）
+                    )
+                elif name == "要件確定シート（機器類なし）":
+                    configure_openpyxl_page_setup(
+                        ws,
+                        print_area=["$A$1:$AM$65"],
+                        orientation="portrait",
+                        fit_to_height=1,
+                    )
                 elif name == "試算案（機器類あり）":
                     configure_openpyxl_page_setup(
                         ws,
@@ -1225,8 +1237,11 @@ if role in ["internal_admin", "internal_user"]:
                                 for r_num, ov in custom_item_overrides.items():
                                     if ov["spec_changed"]:
                                         safe_set_cell(ws_custom, f"Q{r_num}", ov["spec"])
-                                    # 数式セルはユーザーが数値を入力したときだけ上書き（空欄なら数式を維持）
-                                    if ov["is_formula_qty"]:
+
+                                    # ★ 仕様が空欄のときは #N/A 防止のため個数も強制的に 0 にする
+                                    if ov["spec"] == "":
+                                        safe_set_cell(ws_custom, f"AJ{r_num}", 0)
+                                    elif ov["is_formula_qty"]:
                                         if ov["qty"] is not None:
                                             safe_set_cell(ws_custom, f"AJ{r_num}", ov["qty"])
                                     else:

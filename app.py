@@ -115,6 +115,7 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
                         fit_to_height=1,
                     )
                 elif name == "試算案（機器類あり）":
+                    ws.print_title_rows = None  # ★ 3ページ目に sys初期費試算 が重複するのを防ぐ
                     configure_openpyxl_page_setup(
                         ws,
                         print_area=["$A$1:$O$69", "$AC$1:$AQ$101", "$A$80:$O$105"],
@@ -122,7 +123,7 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
                         fit_to_height=1,
                     )
                 elif name == "試算案（機器類なし）":
-                    # ★ 実際の表位置（sys初期費 / fa初期費 / fa保守費）に合わせる
+                    ws.print_title_rows = None  # ★ 3ページ目に sys初期費試算 が重複するのを防ぐ
                     configure_openpyxl_page_setup(
                         ws,
                         print_area=["$A$1:$O$42", "$AC$1:$AQ$47", "$A$53:$O$78"],
@@ -508,14 +509,14 @@ def load_requirement_items_from_template(template_path: str, sheet_name: str) ->
 
 def polish_quote_sheet_layout(ws_q):
     """
-    見積書シート案（機器類あり / なし）の見切れ防止と、
+    見積書シート案（機器類あり / なし）の見切れ防止・型式インデント・
     保守費（3枚目）の割引数式ズレを自動補正する
     """
-    # 1. 見切れやすい列の幅を少し広げる（LibreOfficeのフォント幅対策）
+    # 1. 見切れやすい列の幅を少し広げる
     col_adjustments = {
         "B": 16.5,  # 項目（左）
         "C": 24.0,  # 項目（右）
-        "D": 35.0,  # 型式
+        "D": 36.0,  # 型式
         "J": 12.0,  # 単価（左）
         "K": 14.5,  # 単価（右）
         "L": 18.5,  # 合計金額
@@ -527,17 +528,13 @@ def polish_quote_sheet_layout(ws_q):
         if current < min_width:
             ws_q.column_dimensions[col_letter].width = min_width
 
-    # 2. ヘッダー・明細行（1〜215行、B〜P列）に「縮小して全体を表示」を一括適用
-    #    ※折り返し（wrap_text）がONだと縮小が効かないため、明細行は wrap_text=False にする
-    target_row_ranges = [
-        range(1, 25),     # 1枚目ヘッダー・担当者欄・作成日
-        range(26, 76),    # 1枚目明細〜総合計
-        range(86, 109),   # 2枚目ヘッダー・担当者欄・作成日
-        range(110, 155),  # 2枚目明細〜総合計
-        range(172, 193),  # 3枚目ヘッダー・担当者欄・作成日
-        range(194, 204),  # 3枚目明細〜総合計
+    # 2. 明細行のみ縮小表示（★ヘッダーの挨拶文・案件名などは除外して元の文字サイズを維持）
+    detail_ranges = [
+        (range(26, 76), 4),    # 1枚目明細（型式はD列=4）
+        (range(110, 155), 4),  # 2枚目明細（型式はD列=4）
+        (range(194, 204), 3),  # 3枚目明細（型式はC列=3）
     ]
-    for r_range in target_row_ranges:
+    for r_range, spec_col in detail_ranges:
         for r in r_range:
             for c in range(2, 17):  # B〜P列
                 cell = ws_q.cell(r, c)
@@ -546,9 +543,21 @@ def polish_quote_sheet_layout(ws_q):
                 al = copy(cell.alignment) if cell.alignment else Alignment()
                 al.wrap_text = False
                 al.shrink_to_fit = True
+                # ★ 型式列の左側にスペース（インデント）を開ける（総合計行は除く）
+                if c == spec_col and r not in (75, 154, 203):
+                    al.indent = 1
                 cell.alignment = al
 
-    # 3. 3枚目（保守費）の割引セル I202 が2枚目の初期費合計(L105:L152)を参照しているバグを補正
+    # 3. 作成日・担当者欄だけ個別に縮小表示（見切れ防止）
+    for ref in ("L3", "L4", "J19", "J20", "J21", "L87", "L88", "J103", "J104", "J105", "L173", "L174", "J187", "J188", "J189"):
+        cell = ws_q[ref]
+        if cell.value is not None:
+            al = copy(cell.alignment) if cell.alignment else Alignment()
+            al.wrap_text = False
+            al.shrink_to_fit = True
+            cell.alignment = al
+
+    # 4. 3枚目（保守費）の割引セル I202 が2枚目の初期費合計を参照しているバグを補正
     i202_val = ws_q["I202"].value
     if isinstance(i202_val, str) and "SUM(L105:L152)" in i202_val:
         ws_q["I202"].value = i202_val.replace("SUM(L105:L152)", "SUM(K194:K201)")
@@ -1278,6 +1287,32 @@ if role in ["internal_admin", "internal_user"]:
                                 safe_set_cell(ws_input2, "F13", agency_name)
                                 safe_set_cell(ws_input2, "AJ2", project_code)
                                 safe_set_cell(ws_input2, "AJ3", created_date)
+
+                            # ★ 要件確定シートの見栄え・#N/A 補正（1ページ目）
+                            for req_name, nhk_row in (("要件確定シート（機器類あり）", 71), ("要件確定シート（機器類なし）", 44)):
+                                if req_name in wb.sheetnames:
+                                    ws_r = wb[req_name]
+                                    # ① 作成日(AJ3) の ### 防止
+                                    al_d = copy(ws_r["AJ3"].alignment) if ws_r["AJ3"].alignment else Alignment()
+                                    al_d.shrink_to_fit = True
+                                    ws_r["AJ3"].alignment = al_d
+                                    # ② ナースセンター(Z8) の改行を整える
+                                    if ws_r["Z8"].value and "ナース" in str(ws_r["Z8"].value):
+                                        ws_r["Z8"].value = "ナース\nセンター"
+                                    # ③ NHK受信料の #N/A 防止（原価一覧表!F264 と常に一致させる）
+                                    safe_set_cell(ws_r, f"Q{nhk_row}", "=原価一覧表!F264")
+
+                            # ⑦ powerpoint用 シートの型式(C列)見切れ防止（MacBook等）
+                            if "powerpoint用" in wb.sheetnames:
+                                ws_ppt = wb["powerpoint用"]
+                                ws_ppt.column_dimensions["C"].width = 62.0
+                                for r in range(2, 101):
+                                    c_cell = ws_ppt.cell(r, 3)
+                                    if c_cell.value is not None:
+                                        al_p = copy(c_cell.alignment) if c_cell.alignment else Alignment()
+                                        al_p.wrap_text = False
+                                        al_p.shrink_to_fit = True
+                                        c_cell.alignment = al_p
 
                             # 2.5. 各項目（仕様・個数）のカスタマイズ反映
                             if customize_items and active_req_sheet in wb.sheetnames:

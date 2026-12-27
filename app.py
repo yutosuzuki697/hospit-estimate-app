@@ -21,6 +21,7 @@ import xml.etree.ElementTree as ET
 from copy import copy
 from openpyxl.styles import Alignment
 from datetime import datetime, timezone, timedelta
+from openpyxl.styles import Font, PatternFill, Border, Side, Alignment
 
 st.set_page_config(page_title="HOSPIT Orbit / Navigation", layout="wide")
 
@@ -154,6 +155,13 @@ def export_multiple_sheets_to_pdf_linux(excel_source_path: str, target_sheet_nam
                         ws,
                         print_area=["$B$2:$G$35", "$B$37:$G$80", "$B$86:$G$100"],
                         orientation="portrait",
+                        fit_to_height=1,
+                    )
+                elif name == "按分表まとめ":
+                    configure_openpyxl_page_setup(
+                        ws,
+                        print_area=["$A$1:$M$17"],
+                        orientation="landscape",
                         fit_to_height=1,
                     )
 
@@ -545,6 +553,171 @@ def generate_next_project_code() -> str:
             if tail.isdigit():
                 max_seq = max(max_seq, int(tail))
     return f"{prefix}{max_seq + 1:02d}"
+
+def add_allocation_summary_sheet(wb, alloc_sheet_name: str):
+    """
+    按分表シート（機器類あり / なし）の数値を自動参照し、
+    提案書用の「按分表まとめ」シート（システムのみ／床頭台など含む）を新規作成する
+    """
+    summary_name = "按分表まとめ"
+    if summary_name in wb.sheetnames:
+        del wb[summary_name]
+    ws = wb.create_sheet(title=summary_name)
+    ws.views.sheetView[0].showGridLines = False
+
+    # 列幅設定（左ブロック: B〜F、中央余白: G、右ブロック: H〜L）
+    col_widths = {
+        "A": 3, "B": 18, "C": 16, "D": 6, "E": 16, "F": 12,
+        "G": 5,
+        "H": 18, "I": 16, "J": 6, "K": 16, "L": 12,
+    }
+    for col_l, w in col_widths.items():
+        ws.column_dimensions[col_l].width = w
+
+    # スタイル定義
+    navy = "1F4E79"
+    orange = "E67E22"
+    red_title = "C00000"
+    thin_side = Side(style="medium", color=navy)
+    orange_line = Side(style="thin", color=orange)
+
+    f_title_red = Font(name="Meiryo", size=13, bold=True, color=red_title)
+    f_title_blue = Font(name="Meiryo", size=12, bold=True, color=navy)
+    f_sec = Font(name="Meiryo", size=11, bold=True, color="333333")
+    f_normal = Font(name="Meiryo", size=10, color="333333")
+    f_bold = Font(name="Meiryo", size=10, bold=True, color="333333")
+    f_num_big = Font(name="Meiryo", size=15, bold=True, color=orange)
+    f_num_mid = Font(name="Meiryo", size=13, bold=True, color=orange)
+    f_note = Font(name="Meiryo", size=9, color="555555")
+
+    def draw_box(min_r, max_r, min_c, max_c):
+        for r in range(min_r, max_r + 1):
+            for c in range(min_c, max_c + 1):
+                ws.cell(r, c).border = Border(
+                    top=thin_side if r == min_r else None,
+                    bottom=thin_side if r == max_r else None,
+                    left=thin_side if c == min_c else None,
+                    right=thin_side if c == max_c else None,
+                )
+
+    s = f"'{alloc_sheet_name}'"
+
+    blocks = [
+        # (開始列, 番号, ラベル, 病床, 同意率, 契約月, 初期税込, リース率, リース税込, ランニング税込, レンタル合計税込, 日額切上, 日額小数)
+        (2, "6-4", "システムのみ", f"{s}!O3", f"{s}!Q3", f"{s}!H11", f"{s}!AC13", f"{s}!H12", f"{s}!AC17", f"{s}!AC18", f"{s}!H24", f"{s}!H21", f"{s}!K19"),
+        (8, "6-6", "床頭台など含む", f"{s}!AX3", f"{s}!AZ3", f"{s}!AQ11", f"{s}!BL13", f"{s}!AQ12", f"{s}!BL17", f"{s}!BL18", f"{s}!AQ24", f"{s}!AQ21", f"{s}!AT19"),
+    ]
+
+    for c0, no_str, label, c_bed, c_rate, c_mon, c_init, c_lrate, c_lease, c_run, c_tot, c_day, c_day_raw in blocks:
+        # タイトル行（Row 2）
+        ws.row_dimensions[2].height = 26
+        ws.cell(2, c0, f"{no_str}  導入について").font = f_title_red
+        ws.merge_cells(start_row=2, start_column=c0 + 1, end_row=2, end_column=c0 + 4)
+        t_cell = ws.cell(2, c0 + 1, f'="（{label} "&{c_bed}&"床 "&({c_mon}/12)&"年レンタル費用）"')
+        t_cell.font = f_title_blue
+        t_cell.alignment = Alignment(horizontal="left", vertical="center")
+
+        # --- 上段ボックス：レンタル費用（Row 4〜10） ---
+        draw_box(4, 10, c0, c0 + 4)
+        for r in range(4, 11):
+            ws.row_dimensions[r].height = 24
+
+        ws.merge_cells(start_row=4, start_column=c0, end_row=4, end_column=c0 + 4)
+        ws.cell(4, c0, "レンタル費用").font = f_sec
+        ws.cell(4, c0).alignment = Alignment(horizontal="left", vertical="center", indent=1)
+
+        # Row 5: 初期費用見出し / リース費部分 / 約〇〇万円/月
+        ws.cell(5, c0, "初期費用（税込）").font = f_normal
+        ws.cell(5, c0).alignment = Alignment(horizontal="left", vertical="center", indent=1)
+
+        ws.cell(5, c0 + 1, f'="リース費部分 "&TEXT({c_lrate},"0.000%")').font = f_bold
+        ws.cell(5, c0 + 1).alignment = Alignment(horizontal="right", vertical="center")
+
+        ws.cell(5, c0 + 2, "＝").font = f_bold
+        ws.cell(5, c0 + 2).alignment = Alignment(horizontal="center", vertical="center")
+
+        c_l_val = ws.cell(5, c0 + 3, f'=ROUND({c_lease}/10000,0)')
+        c_l_val.font = f_num_mid
+        c_l_val.number_format = '"約 "#,##0'
+        c_l_val.alignment = Alignment(horizontal="right", vertical="center")
+
+        ws.cell(5, c0 + 4, "万円/月").font = f_bold
+        ws.cell(5, c0 + 4).alignment = Alignment(horizontal="left", vertical="center")
+
+        # Row 6: 初期費用金額（万円）
+        c_i_val = ws.cell(6, c0, f'=ROUND({c_init}/10000,0)')
+        c_i_val.font = f_num_mid
+        c_i_val.number_format = '#,##0"万円"'
+        c_i_val.alignment = Alignment(horizontal="center", vertical="center")
+
+        # Row 7: + ランニング費用（税込） = 約〇〇万円/月
+        ws.cell(7, c0 + 1, "＋  ランニング費用（税込）").font = f_bold
+        ws.cell(7, c0 + 1).alignment = Alignment(horizontal="right", vertical="center")
+
+        ws.cell(7, c0 + 2, "＝").font = f_bold
+        ws.cell(7, c0 + 2).alignment = Alignment(horizontal="center", vertical="center")
+
+        c_r_val = ws.cell(7, c0 + 3, f'=ROUND({c_run}/10000,0)')
+        c_r_val.font = f_num_mid
+        c_r_val.number_format = '"約 "#,##0'
+        c_r_val.alignment = Alignment(horizontal="right", vertical="center")
+
+        ws.cell(7, c0 + 4, "万円/月").font = f_bold
+        ws.cell(7, c0 + 4).alignment = Alignment(horizontal="left", vertical="center")
+
+        # Row 8: 区切り線（オレンジ）
+        ws.row_dimensions[8].height = 8
+        for cc in range(c0 + 1, c0 + 5):
+            b = ws.cell(8, cc).border
+            ws.cell(8, cc).border = Border(
+                bottom=orange_line,
+                left=b.left, right=b.right, top=b.top,
+            )
+
+        # Row 9: ※消費税10%で計算 / 合計 約〇〇万円/月
+        ws.cell(9, c0, "※消費税10%で計算").font = f_note
+        ws.cell(9, c0).alignment = Alignment(horizontal="left", vertical="center", indent=1)
+
+        c_t_val = ws.cell(9, c0 + 3, f'=ROUND({c_tot}/10000,0)')
+        c_t_val.font = f_num_big
+        c_t_val.number_format = '"約 "#,##0'
+        c_t_val.alignment = Alignment(horizontal="right", vertical="center")
+
+        ws.cell(9, c0 + 4, "万円/月").font = f_bold
+        ws.cell(9, c0 + 4).alignment = Alignment(horizontal="left", vertical="center")
+
+        # --- 下段ボックス：1人あたり費用（Row 12〜16） ---
+        draw_box(12, 16, c0, c0 + 4)
+        for r in range(12, 17):
+            ws.row_dimensions[r].height = 24
+
+        ws.merge_cells(start_row=12, start_column=c0, end_row=12, end_column=c0 + 4)
+        ws.cell(12, c0, "1人あたり費用（日額・税込）").font = f_sec
+        ws.cell(12, c0).alignment = Alignment(horizontal="center", vertical="center")
+
+        # Row 14: 同意率 / 日額（オレンジ大文字）
+        ws.merge_cells(start_row=14, start_column=c0, end_row=14, end_column=c0 + 1)
+        rate_cell = ws.cell(14, c0, f'="同意率："&{c_bed}&"床の"&TEXT({c_rate},"0%")&"（"&INT({c_bed}*{c_rate})&"床）と想定"')
+        rate_cell.font = f_normal
+        rate_cell.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+
+        c_d_val = ws.cell(14, c0 + 2, f'={c_day}')
+        c_d_val.font = Font(name="Meiryo", size=18, bold=True, color=orange)
+        c_d_val.number_format = '#,##0'
+        c_d_val.alignment = Alignment(horizontal="right", vertical="center")
+
+        ws.merge_cells(start_row=14, start_column=c0 + 3, end_row=14, end_column=c0 + 4)
+        ws.cell(14, c0 + 3, "円 / 1日1人あたり").font = f_bold
+        ws.cell(14, c0 + 3).alignment = Alignment(horizontal="left", vertical="center")
+
+        # Row 15: 計算式内訳
+        ws.merge_cells(start_row=15, start_column=c0 + 1, end_row=15, end_column=c0 + 4)
+        calc_cell = ws.cell(
+            15, c0 + 1,
+            f'=ROUND({c_tot}/10000,0)&"万円 ÷ "&INT({c_bed}*{c_rate})&"床 ÷ 30日 ＝ "&TEXT({c_day_raw},"0.000")'
+        )
+        calc_cell.font = f_note
+        calc_cell.alignment = Alignment(horizontal="right", vertical="center")
 # ------------------------------------------
 # 0. マスタ設定 & 履歴管理関数
 # ------------------------------------------
@@ -1388,6 +1561,7 @@ if role in ["internal_admin", "internal_user"]:
                                     "見積書シート案（機器類なし）",
                                     "按分表シート（機器類なし）",
                                     ppt_sheet_name,
+                                    "按分表まとめ",
                                 ]
                                 unused_sheets = [
                                     "要件確定シート（機器類あり）",
@@ -1402,6 +1576,7 @@ if role in ["internal_admin", "internal_user"]:
                                     "見積書シート案（機器類あり）",
                                     "按分表シート（機器類あり）",
                                     ppt_sheet_name,
+                                    "按分表まとめ",
                                 ]
                                 unused_sheets = [
                                     "要件確定シート（機器類なし）",
@@ -1451,6 +1626,11 @@ if role in ["internal_admin", "internal_user"]:
                                         al_aj = copy(aj_cell.alignment) if aj_cell.alignment else Alignment()
                                         al_aj.horizontal = "right"
                                         aj_cell.alignment = al_aj
+
+                            # ★ 提案書用の「按分表まとめ」シートを自動生成
+                            active_alloc_sheet = "按分表シート（機器類なし）" if is_dealer_scheme else "按分表シート（機器類あり）"
+                            if active_alloc_sheet in wb.sheetnames:
+                                add_allocation_summary_sheet(wb, active_alloc_sheet)
 
                             status.write("2/3 Excelファイルを生成中...")
                             wb.save(output_xlsx_path)

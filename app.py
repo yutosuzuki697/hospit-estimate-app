@@ -401,150 +401,77 @@ def delete_agency_from_template(agency_name: str) -> bool:
     return True
 
 @st.cache_data
-def load_requirement_items_from_template(template_path: str, sheet_name: str) -> list[dict]:
+def load_requirement_items_from_template(template_path: str, sheet_name: str, _v: int = 2) -> list[dict]:
     """
-    template.xlsx の要件確定シートから、入力規則（原価一覧表の選択肢）が設定された
-    各項目・区分・仕様選択肢・デフォルト数量を自動取得する
+    openpyxl で template.xlsx から要件確定シートの各項目・仕様選択肢・デフォルト数量を直接読み込む
     """
     if not os.path.exists(template_path):
         return []
 
-    ns = {
-        "s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
-        "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
-        "x14": "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main",
-        "xm": "http://schemas.microsoft.com/office/excel/2006/main",
-    }
-    with zipfile.ZipFile(template_path) as z:
-        ss = []
-        if "xl/sharedStrings.xml" in z.namelist():
-            root = ET.fromstring(z.read("xl/sharedStrings.xml"))
-            for si in root.findall("s:si", ns):
-                texts = []
-                for child in si:
-                    tag = child.tag.split("}")[-1]
-                    if tag == "t":
-                        texts.append(child.text or "")
-                    elif tag == "r":
-                        t_el = child.find("s:t", ns)
-                        if t_el is not None:
-                            texts.append(t_el.text or "")
-                ss.append("".join(texts))
+    wb = openpyxl.load_workbook(template_path, read_only=True, data_only=False)
+    if sheet_name not in wb.sheetnames or "原価一覧表" not in wb.sheetnames:
+        wb.close()
+        return []
 
-        wb_root = ET.fromstring(z.read("xl/workbook.xml"))
-        rels_root = ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
-        rels = {rel.attrib["Id"]: rel.attrib["Target"] for rel in rels_root}
-        sheets = {}
-        for sh in wb_root.findall(".//s:sheet", ns):
-            name = sh.attrib["name"]
-            rid = sh.attrib["{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"]
-            target = rels[rid].lstrip("/")
-            if not target.startswith("xl/"):
-                target = "xl/" + target
-            sheets[name] = target
+    # 1. 原価一覧表から「仕様 → 項目名」「項目名 → 仕様リスト」を作成
+    ws_cost = wb["原価一覧表"]
+    spec_to_name = {}
+    name_to_specs = {}
+    for row in ws_cost.iter_rows(min_row=3, max_row=293, min_col=5, max_col=13, values_only=True):
+        ev = row[0]   # E列: 項目名
+        fv = row[1]   # F列: 仕様
+        mv = row[8]   # M列: 仕様（端末系）
+        ename = str(ev).strip() if ev is not None else ""
+        if not ename:
+            continue
+        for sv in (fv, mv):
+            if sv is not None and str(sv).strip() != "":
+                s_str = str(sv)
+                spec_to_name[s_str] = ename
+                name_to_specs.setdefault(ename, [])
+                if s_str not in name_to_specs[ename]:
+                    name_to_specs[ename].append(s_str)
 
-        if sheet_name not in sheets or "原価一覧表" not in sheets:
-            return []
+    # 2. 要件確定シートの19〜130行目を読み込み
+    ws_req = wb[sheet_name]
+    items = []
+    current_category = "その他"
+    for r_idx, row in enumerate(ws_req.iter_rows(min_row=19, max_row=130, min_col=3, max_col=36, values_only=True), start=19):
+        c_val = row[0]    # C列: 区分
+        e_val = row[2]    # E列: 項目
+        q_val = row[14]   # Q列: 仕様
+        aj_val = row[33]  # AJ列: 数量
 
-        def parse_cells(xml_bytes):
-            sroot = ET.fromstring(xml_bytes)
-            cells = {}
-            for row in sroot.findall(".//s:sheetData/s:row", ns):
-                for c in row.findall("s:c", ns):
-                    ref = c.attrib["r"]
-                    t = c.attrib.get("t")
-                    f_el = c.find("s:f", ns)
-                    v_el = c.find("s:v", ns)
-                    val = ss[int(v_el.text)] if (t == "s" and v_el is not None) else (v_el.text if v_el is not None else None)
-                    cells[ref] = (val, f_el.text if f_el is not None else None)
-            return sroot, cells
+        if c_val is not None and str(c_val).strip() != "":
+            current_category = str(c_val).strip()
 
-        _, cost_cells = parse_cells(z.read(sheets["原価一覧表"]))
-        sroot, req_cells = parse_cells(z.read(sheets[sheet_name]))
+        default_spec = str(q_val) if q_val is not None else ""
+        if not default_spec.strip():
+            continue
 
-        # Q列に設定された入力規則（原価一覧表の参照範囲）を抽出
-        dv_map = {}
-        for dv in sroot.findall(".//x14:dataValidations/x14:dataValidation", ns):
-            sqref_el = dv.find("xm:sqref", ns)
-            f1_el = dv.find("x14:formula1/xm:f", ns)
-            if sqref_el is None or f1_el is None or not f1_el.text:
-                continue
-            m_rng = re.match(r"^'?原価一覧表'?!\$?([A-Z]+)\$?(\d+):\$?([A-Z]+)\$?(\d+)$", f1_el.text)
-            if not m_rng:
-                continue
-            col_c, r_start, r_end = m_rng.group(1), int(m_rng.group(2)), int(m_rng.group(4))
-            opts = []
-            for rr in range(r_start, r_end + 1):
-                v, _ = cost_cells.get(f"{col_c}{rr}", (None, None))
-                if v is not None and str(v).strip() != "":
-                    opts.append(str(v))
-            if not opts:
-                continue
+        # E列は数式(=IF...)のことが多いので、数式なら原価一覧表から項目名を逆引きする
+        if e_val is not None and not str(e_val).startswith("="):
+            item_name = str(e_val).strip()
+        else:
+            item_name = spec_to_name.get(default_spec, f"項目(行{r_idx})")
 
-            for token in sqref_el.text.split():
-                m_q = re.match(r"^Q(\d+)(?::[A-Z]+(\d+))?$", token)
-                if m_q:
-                    rs = int(m_q.group(1))
-                    re_ = int(m_q.group(2)) if m_q.group(2) else rs
-                    for rr in range(rs, re_ + 1):
-                        dv_map[rr] = opts
+        opts = name_to_specs.get(item_name, [default_spec])
+        if default_spec not in opts:
+            opts = [default_spec] + list(opts)
 
-        # ▼▼▼ ここから下を差し替え ▼▼▼
-        # フォールバック用：原価一覧表から「項目名(E列) → 仕様一覧(F列/M列)」の辞書を作る
-        spec_to_name = {}
-        name_to_specs = {}
-        for rr in range(3, 294):
-            ev, _ = cost_cells.get(f"E{rr}", (None, None))
-            fv, _ = cost_cells.get(f"F{rr}", (None, None))
-            mv, _ = cost_cells.get(f"M{rr}", (None, None))
-            ename = str(ev).strip() if ev else ""
-            if not ename:
-                continue
-            for sv in (fv, mv):
-                if sv is not None and str(sv).strip() != "":
-                    s_str = str(sv)
-                    spec_to_name[s_str] = ename
-                    name_to_specs.setdefault(ename, [])
-                    if s_str not in name_to_specs[ename]:
-                        name_to_specs[ename].append(s_str)
+        is_formula_qty = isinstance(aj_val, str) and aj_val.startswith("=")
+        items.append({
+            "row": r_idx,
+            "category": current_category,
+            "name": item_name,
+            "default_spec": default_spec,
+            "options": opts,
+            "default_qty": None if is_formula_qty else aj_val,
+            "is_formula_qty": is_formula_qty,
+        })
 
-        items = []
-        current_category = "その他"
-        for r in range(19, 130):
-            c_val, _ = req_cells.get(f"C{r}", (None, None))
-            if c_val:
-                current_category = str(c_val).strip()
-
-            e_val, _ = req_cells.get(f"E{r}", (None, None))
-            q_val, _ = req_cells.get(f"Q{r}", (None, None))
-            aj_val, aj_f = req_cells.get(f"AJ{r}", (None, None))
-
-            default_spec = str(q_val) if q_val else ""
-            item_name = str(e_val).strip() if e_val else spec_to_name.get(default_spec, "")
-
-            # 入力規則があればそれを使い、消えていれば原価一覧表から同じ項目名の選択肢を引く
-            opts = dv_map.get(r)
-            if not opts:
-                if item_name and item_name in name_to_specs:
-                    opts = name_to_specs[item_name]
-                elif default_spec:
-                    opts = [default_spec]
-                else:
-                    continue
-
-            if not item_name and not default_spec:
-                continue
-
-            items.append({
-                "row": r,
-                "category": current_category,
-                "name": item_name or f"項目(行{r})",
-                "default_spec": default_spec,
-                "options": opts,
-                "default_qty": aj_val,
-                "is_formula_qty": aj_f is not None,
-            })
-        return items
+    wb.close()
+    return items
 
 def polish_quote_sheet_layout(ws_q):
     """

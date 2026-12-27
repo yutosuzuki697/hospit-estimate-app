@@ -438,7 +438,10 @@ def load_requirement_items_from_template(template_path: str, sheet_name: str) ->
         for sh in wb_root.findall(".//s:sheet", ns):
             name = sh.attrib["name"]
             rid = sh.attrib["{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"]
-            sheets[name] = "xl/" + rels[rid].lstrip("/")
+            target = rels[rid].lstrip("/")
+            if not target.startswith("xl/"):
+                target = "xl/" + target
+            sheets[name] = target
 
         if sheet_name not in sheets or "原価一覧表" not in sheets:
             return []

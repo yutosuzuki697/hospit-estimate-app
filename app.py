@@ -20,6 +20,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 from copy import copy
 from openpyxl.styles import Alignment
+from datetime import datetime, timezone, timedelta
 
 st.set_page_config(page_title="HOSPIT Orbit / Navigation", layout="wide")
 
@@ -547,8 +548,8 @@ def polish_quote_sheet_layout(ws_q):
                 al = copy(cell.alignment) if cell.alignment else Alignment()
                 al.wrap_text = False
                 al.shrink_to_fit = True
-                # ★ 型式列の左側にスペース（インデント）を開ける（総合計行は除く）
-                if c == spec_col and r not in (75, 154, 203):
+                # ★ 項目列(B列=2)と型式列(spec_col)の左側に余白を開ける（総合計行は除く）
+                if c in (2, spec_col) and r not in (75, 154, 203):
                     al.indent = 1
                 cell.alignment = al
 
@@ -565,6 +566,24 @@ def polish_quote_sheet_layout(ws_q):
     i202_val = ws_q["I202"].value
     if isinstance(i202_val, str) and "SUM(L105:L152)" in i202_val:
         ws_q["I202"].value = i202_val.replace("SUM(L105:L152)", "SUM(K194:K201)")
+
+JST = timezone(timedelta(hours=9))
+
+def now_jst() -> datetime:
+    return datetime.now(JST)
+
+def generate_next_project_code() -> str:
+    """MH-YYMMDD-NN 形式で、その日の次の連番を自動生成する"""
+    prefix = f"MH-{now_jst().strftime('%y%m%d')}-"
+    records = load_history()
+    max_seq = 0
+    for r in records:
+        code = str(r.get("project_code", ""))
+        if code.startswith(prefix):
+            tail = code[len(prefix):]
+            if tail.isdigit():
+                max_seq = max(max_seq, int(tail))
+    return f"{prefix}{max_seq + 1:02d}"
 # ------------------------------------------
 # 0. マスタ設定 & 履歴管理関数
 # ------------------------------------------
@@ -1058,7 +1077,8 @@ if role in ["internal_admin", "internal_user"]:
             with col_proj:
                 st.subheader("1. 案件基本情報")
                 today_str = datetime.now().strftime("%Y%m%d")
-                project_code = st.text_input("案件番号", value=f"EST-{today_str}-01",key="in_project_code")
+                default_proj_code = generate_next_project_code()
+                project_code = st.text_input("案件番号", value=default_proj_code, key="in_project_code")
                 created_date = st.date_input("作成日", value=datetime.today())
                 staffs = config.get("quote_staffs", [{"name": "高山仁惣", "tel": "070-7568-7804", "mail": "takayama@ezix-inc.com"}])
                 selected_staff_name = st.selectbox("見積書 担当者", [s["name"] for s in staffs], key="in_staff_name")
@@ -1310,7 +1330,14 @@ if role in ["internal_admin", "internal_user"]:
                             if "powerpoint用" in wb.sheetnames:
                                 ws_ppt = wb["powerpoint用"]
                                 ws_ppt.column_dimensions["C"].width = 62.0
-                                for r in range(2, 101):
+                                for r in range(6, 101):
+                                    # B列(項目)に左余白（見出し行・総合計行は除く）
+                                    b_cell = ws_ppt.cell(r, 2)
+                                    if b_cell.value is not None and r not in (34, 37, 38, 39, 40, 41, 79, 86, 87, 88, 89, 90, 99):
+                                        al_b = copy(b_cell.alignment) if b_cell.alignment else Alignment()
+                                        al_b.indent = 1
+                                        b_cell.alignment = al_b
+                                    # C列(型式)の見切れ防止＋左余白
                                     c_cell = ws_ppt.cell(r, 3)
                                     if c_cell.value is not None:
                                         al_p = copy(c_cell.alignment) if c_cell.alignment else Alignment()

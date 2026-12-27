@@ -489,27 +489,58 @@ def load_requirement_items_from_template(template_path: str, sheet_name: str) ->
                     for rr in range(rs, re_ + 1):
                         dv_map[rr] = opts
 
+        # ▼▼▼ ここから下を差し替え ▼▼▼
+        # フォールバック用：原価一覧表から「項目名(E列) → 仕様一覧(F列/M列)」の辞書を作る
+        spec_to_name = {}
+        name_to_specs = {}
+        for rr in range(3, 294):
+            ev, _ = cost_cells.get(f"E{rr}", (None, None))
+            fv, _ = cost_cells.get(f"F{rr}", (None, None))
+            mv, _ = cost_cells.get(f"M{rr}", (None, None))
+            ename = str(ev).strip() if ev else ""
+            if not ename:
+                continue
+            for sv in (fv, mv):
+                if sv is not None and str(sv).strip() != "":
+                    s_str = str(sv)
+                    spec_to_name[s_str] = ename
+                    name_to_specs.setdefault(ename, [])
+                    if s_str not in name_to_specs[ename]:
+                        name_to_specs[ename].append(s_str)
+
         items = []
         current_category = "その他"
         for r in range(19, 130):
             c_val, _ = req_cells.get(f"C{r}", (None, None))
             if c_val:
                 current_category = str(c_val).strip()
-            if r not in dv_map:
-                continue
+
             e_val, _ = req_cells.get(f"E{r}", (None, None))
             q_val, _ = req_cells.get(f"Q{r}", (None, None))
             aj_val, aj_f = req_cells.get(f"AJ{r}", (None, None))
-            item_name = str(e_val).strip() if e_val else ""
+
             default_spec = str(q_val) if q_val else ""
+            item_name = str(e_val).strip() if e_val else spec_to_name.get(default_spec, "")
+
+            # 入力規則があればそれを使い、消えていれば原価一覧表から同じ項目名の選択肢を引く
+            opts = dv_map.get(r)
+            if not opts:
+                if item_name and item_name in name_to_specs:
+                    opts = name_to_specs[item_name]
+                elif default_spec:
+                    opts = [default_spec]
+                else:
+                    continue
+
             if not item_name and not default_spec:
                 continue
+
             items.append({
                 "row": r,
                 "category": current_category,
                 "name": item_name or f"項目(行{r})",
                 "default_spec": default_spec,
-                "options": dv_map[r],
+                "options": opts,
                 "default_qty": aj_val,
                 "is_formula_qty": aj_f is not None,
             })
@@ -1333,20 +1364,21 @@ if role in ["internal_admin", "internal_user"]:
                             if "powerpoint用" in wb.sheetnames:
                                 ws_ppt = wb["powerpoint用"]
                                 ws_ppt.column_dimensions["C"].width = 62.0
+                                header_or_total_rows = {34, 37, 38, 39, 40, 41, 79, 86, 87, 88, 89, 90, 99}
                                 for r in range(6, 101):
-                                    # B列(項目)に左余白（見出し行・総合計行は除く）
-                                    b_cell = ws_ppt.cell(r, 2)
-                                    if b_cell.value is not None and r not in (34, 37, 38, 39, 40, 41, 79, 86, 87, 88, 89, 90, 99):
-                                        al_b = copy(b_cell.alignment) if b_cell.alignment else Alignment()
-                                        al_b.indent = 1
-                                        b_cell.alignment = al_b
-                                    # C列(型式)の見切れ防止＋左余白
-                                    c_cell = ws_ppt.cell(r, 3)
-                                    if c_cell.value is not None:
-                                        al_p = copy(c_cell.alignment) if c_cell.alignment else Alignment()
-                                        al_p.wrap_text = False
-                                        al_p.shrink_to_fit = True
-                                        c_cell.alignment = al_p
+                                    if r in header_or_total_rows:
+                                        continue
+                                    # B列(項目)とC列(型式)の両方に左揃え＋半角分の余白(indent=1)を適用
+                                    for col_idx in (2, 3):
+                                        cell_p = ws_ppt.cell(r, col_idx)
+                                        if cell_p.value is not None:
+                                            al_p = copy(cell_p.alignment) if cell_p.alignment else Alignment()
+                                            al_p.horizontal = "left"
+                                            al_p.indent = 1
+                                            if col_idx == 3:
+                                                al_p.wrap_text = False
+                                                al_p.shrink_to_fit = True
+                                            cell_p.alignment = al_p
 
                             # 2.5. 各項目（仕様・個数）のカスタマイズ反映
                             if customize_items and active_req_sheet in wb.sheetnames:
